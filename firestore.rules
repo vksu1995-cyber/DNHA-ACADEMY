@@ -33,8 +33,9 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'vksu1995@gmail.com' &&
-        request.auth.token.email_verified == true;
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in ['vksu1995@gmail.com', 'vshobha784@gmail.com'];
     }
 
     function isAdmin() {
@@ -119,6 +120,62 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidModulesMap(m) {
+      return m is map &&
+        m.keys().hasAll(['vehicleSearch', 'busRoutes', 'helpDesk', 'aiAssistant', 'teamMembers']) &&
+        m.keys().hasOnly(['vehicleSearch', 'busRoutes', 'helpDesk', 'aiAssistant', 'teamMembers']) &&
+        m.vehicleSearch is map &&
+        m.vehicleSearch.keys().hasOnly(['view', 'search']) &&
+        m.vehicleSearch.view is bool && m.vehicleSearch.search is bool &&
+        m.busRoutes is map &&
+        m.busRoutes.keys().hasOnly(['view', 'search']) &&
+        m.busRoutes.view is bool && m.busRoutes.search is bool &&
+        m.helpDesk is map &&
+        m.helpDesk.keys().hasOnly(['view']) &&
+        m.helpDesk.view is bool &&
+        m.aiAssistant is map &&
+        m.aiAssistant.keys().hasOnly(['view']) &&
+        m.aiAssistant.view is bool &&
+        m.teamMembers is map &&
+        m.teamMembers.keys().hasOnly(['view', 'search']) &&
+        m.teamMembers.view is bool && m.teamMembers.search is bool;
+    }
+
+    function isDefaultDeniedUserPermissions(data) {
+      return data.role == 'USER' &&
+        data.accountStatus == 'ACTIVE' &&
+        data.modules.vehicleSearch.view == true &&
+        data.modules.vehicleSearch.search == true &&
+        data.modules.busRoutes.view == false &&
+        data.modules.busRoutes.search == false &&
+        data.modules.helpDesk.view == false &&
+        data.modules.aiAssistant.view == false &&
+        data.modules.teamMembers.view == false &&
+        data.modules.teamMembers.search == false &&
+        data.showName == false &&
+        data.showMemberNo == false &&
+        data.showMobile == false &&
+        data.showDepartment == false;
+    }
+
+    function isValidUserPermission(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+        data.role in ['USER', 'ADMIN'] &&
+        data.accountStatus in ['ACTIVE', 'DISABLED'] &&
+        isValidModulesMap(data.modules) &&
+        data.showName is bool &&
+        data.showMemberNo is bool &&
+        data.showMobile is bool &&
+        data.showDepartment is bool &&
+        data.showHelpMenu is bool &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // -------------------------------------------------------------------------
     // /users/{userId}: PII-isolated per-user profile documents
     // -------------------------------------------------------------------------
@@ -154,6 +211,53 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // /userPermissions/{userId}: Per-UID module access control (Default-Deny)
+    // -------------------------------------------------------------------------
+    match /userPermissions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Users may ONLY initialize their own strictly default-denied USER doc
+      // (Vehicle Search enabled; ALL restricted modules & PII columns false).
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserPermission(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll([
+          'uid', 'displayName', 'role', 'accountStatus', 'modules',
+          'showName', 'showMemberNo', 'showMobile', 'showDepartment',
+          'showHelpMenu', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'uid', 'displayName', 'email', 'phoneNumber', 'role',
+          'accountStatus', 'modules', 'showName', 'showMemberNo',
+          'showMobile', 'showDepartment', 'showHelpMenu',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        (
+          isAdmin() ||
+          (isOwner(userId) && isDefaultDeniedUserPermissions(incoming()))
+        );
+
+      // STRICT: Only verified Administrators can update any permission document.
+      // Ordinary users cannot modify their own role, status, or module permissions.
+      allow update: if isAdmin() &&
+        isValidId(userId) &&
+        isValidUserPermission(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'phoneNumber', 'role', 'accountStatus',
+          'modules', 'showName', 'showMemberNo', 'showMobile',
+          'showDepartment', 'showHelpMenu', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
     // -------------------------------------------------------------------------

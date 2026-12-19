@@ -31,6 +31,7 @@ data class AuthUiState(
     val firebaseUid: String? = null,
     val firebaseEmail: String? = null,
     val isCloudAuthenticated: Boolean = false,
+    val permissionsLoaded: Boolean = false,
     val isOtpSent: Boolean = false,
     val phoneVerificationId: String? = null,
     val pendingPhoneNumber: String = "",
@@ -42,7 +43,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    private var userObserverJob: Job? = null
+    private var permissionObserverJob: Job? = null
     private var otpCountdownJob: Job? = null
     private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
 
@@ -70,6 +71,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
                 when (val result = authRepository.resolveFirebaseSession(firebaseUser)) {
                     is AuthResult.Success -> {
                         otpCountdownJob?.cancel()
+                        val initialLoaded = authRepository.permissionsLoadedFlow.value
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
@@ -77,6 +79,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
                                 firebaseUid = firebaseUser.uid,
                                 firebaseEmail = firebaseUser.email,
                                 isCloudAuthenticated = true,
+                                permissionsLoaded = initialLoaded,
                                 errorMessage = null,
                                 infoMessage = successNotice,
                                 isOtpSent = false,
@@ -84,7 +87,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
                                 otpSecondsRemaining = 0
                             )
                         }
-                        observeCurrentUser(result.user.userId)
+                        observeUserPermissions(firebaseUser.uid)
                         onSuccess(result.user)
                     }
                     is AuthResult.Error -> {
@@ -120,7 +123,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
             authResult.fold(
                 onSuccess = { user ->
                     val notice = if (
-                        user.email?.equals(GoogleAuthManager.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) == true &&
+                        GoogleAuthManager.isBootstrappedAdminEmail(user.email) &&
                         !user.isEmailVerified
                     ) {
                         "Verify your email link to enable Admin access."
@@ -342,8 +345,8 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
     }
 
     fun logout(credentialManager: CredentialManager? = null) {
-        userObserverJob?.cancel()
-        userObserverJob = null
+        permissionObserverJob?.cancel()
+        permissionObserverJob = null
         otpCountdownJob?.cancel()
         otpCountdownJob = null
         resendToken = null
@@ -362,21 +365,35 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
         }
     }
 
-    fun observeCurrentUser(userId: String) {
-        userObserverJob?.cancel()
-        userObserverJob = viewModelScope.launch {
-            authRepository.getUserFlow(userId).collect { updatedUser ->
-                if (updatedUser != null) {
+    /**
+     * Subscribes to the single live Firestore `/userPermissions/{uid}` listener exposed by
+     * CloudSyncManager so Admin changes apply immediately and revoked access disappears live.
+     */
+    fun observeUserPermissions(expectedUid: String) {
+        permissionObserverJob?.cancel()
+        permissionObserverJob = viewModelScope.launch {
+            launch {
+                authRepository.permissionsLoadedFlow.collect { loaded ->
                     _uiState.update { state ->
-                        val active = state.currentUser
-                        if (active != null) {
-                            state.copy(
-                                currentUser = updatedUser.copy(
-                                    displayName = active.displayName.ifBlank { updatedUser.displayName }
+                        if (state.firebaseUid == expectedUid) state.copy(permissionsLoaded = loaded) else state
+                    }
+                }
+            }
+            launch {
+                authRepository.currentPermissionProfileFlow.collect { profile ->
+                    if (profile != null && profile.uid == expectedUid) {
+                        _uiState.update { state ->
+                            if (state.firebaseUid == expectedUid) {
+                                val projected = profile.toUserAccountProjection()
+                                // Never downgrade a verified active admin session via stale snapshot
+                                val effectiveRole = if (state.currentUser?.role == "ADMIN") "ADMIN" else projected.role
+                                state.copy(
+                                    currentUser = projected.copy(role = effectiveRole),
+                                    permissionsLoaded = true
                                 )
-                            )
-                        } else {
-                            state
+                            } else {
+                                state
+                            }
                         }
                     }
                 }

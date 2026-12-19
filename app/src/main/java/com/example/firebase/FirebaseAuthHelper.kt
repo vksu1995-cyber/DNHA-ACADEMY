@@ -209,22 +209,56 @@ object FirebaseAuthHelper {
             is FirebaseNetworkException ->
                 "Network error. Please check your internet connection."
             is FirebaseAuthException -> {
+                val activeProjectId = try {
+                    com.google.firebase.FirebaseApp.getInstance().options.projectId
+                } catch (_: Exception) {
+                    null
+                }
+                val projectSuffix = if (!activeProjectId.isNullOrBlank()) {
+                    " (project: $activeProjectId)"
+                } else ""
+                val rawMsg = exception.message.orEmpty()
                 when (exception.errorCode) {
-                    "ERROR_OPERATION_NOT_ALLOWED" ->
-                        "This sign-in method is not enabled in the connected Firebase project."
+                    "ERROR_OPERATION_NOT_ALLOWED" -> {
+                        when {
+                            rawMsg.contains("region", ignoreCase = true) ->
+                                "India (+91) SMS region is blocked$projectSuffix. Firebase Console → Authentication → Settings → SMS region policy → Allow 'India (+91)'."
+                            rawMsg.contains("billing", ignoreCase = true) ||
+                                rawMsg.contains("quota", ignoreCase = true) ->
+                                "Real SMS OTP requires the Firebase Blaze (pay-as-you-go) plan$projectSuffix. Upgrade in Firebase Console or add test phone numbers."
+                            rawMsg.contains("disabled", ignoreCase = true) ->
+                                "This sign-in method is disabled$projectSuffix. Enable it in Firebase Console → Authentication → Sign-in method, or use Google Sign-In."
+                            rawMsg.isNotBlank() ->
+                                "Firebase blocked this sign-in$projectSuffix: ${rawMsg.take(180)}"
+                            else ->
+                                "Phone/Email sign-in blocked$projectSuffix. Check Authentication → Settings → SMS region policy (allow India +91) and Firebase Blaze billing."
+                        }
+                    }
                     "ERROR_USER_DISABLED" ->
                         "This account has been disabled by the administrator."
                     "ERROR_QUOTA_EXCEEDED" ->
-                        "SMS verification quota exceeded. Please try again later."
+                        "SMS verification quota exceeded$projectSuffix. Upgrade to Blaze plan or use a test phone number."
                     "ERROR_APP_NOT_AUTHORIZED" ->
-                        "This app signing key is not authorized in Firebase Console (add SHA-1/SHA-256)."
+                        "This app signing key is not authorized$projectSuffix. Add SHA-1 & SHA-256 in Firebase Console."
                     "ERROR_CAPTCHA_CHECK_FAILED", "ERROR_MISSING_CLIENT_IDENTIFIER" ->
-                        "Security verification failed. Ensure SHA-256 and Play Integrity/reCAPTCHA are configured in Firebase."
+                        "Security verification failed$projectSuffix. Ensure SHA-256 and Play Integrity/reCAPTCHA are configured in Firebase."
                     "ERROR_INVALID_VERIFICATION_CODE" ->
                         "Invalid OTP code. Please try again."
                     "ERROR_SESSION_EXPIRED" ->
                         "OTP session expired. Please request a new code."
-                    else -> "Authentication failed (${exception.errorCode}). Please try again."
+                    "ERROR_INTERNAL_ERROR" -> {
+                        if (rawMsg.contains("billing", ignoreCase = true)) {
+                            "Real SMS OTP requires the Firebase Blaze plan$projectSuffix. Upgrade in Firebase Console or add test numbers."
+                        } else if (rawMsg.contains("region", ignoreCase = true)) {
+                            "India (+91) SMS region is blocked$projectSuffix. Enable it under Authentication → Settings → SMS region policy."
+                        } else {
+                            "Firebase error$projectSuffix: ${rawMsg.ifBlank { "Please try again." }.take(180)}"
+                        }
+                    }
+                    else -> {
+                        val detail = if (rawMsg.isNotBlank()) " — ${rawMsg.take(140)}" else ""
+                        "Authentication failed (${exception.errorCode})$projectSuffix$detail"
+                    }
                 }
             }
             else -> exception.message?.takeIf { it.isNotBlank() && it.length <= 160 }

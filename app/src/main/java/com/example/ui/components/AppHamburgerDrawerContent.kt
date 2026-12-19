@@ -64,19 +64,20 @@ fun AppHamburgerDrawerContent(
     user: UserAccount?,
     activeRoute: String,
     onSelectItem: (String) -> Unit,
-    onCloseDrawer: () -> Unit
+    onCloseDrawer: () -> Unit,
+    permissionsLoaded: Boolean = true
 ) {
     val configuration = LocalConfiguration.current
     val isNarrow = configuration.screenWidthDp < 360
     val isAdmin = user?.role == "ADMIN"
     val themeExtras = LocalAppThemeExtras.current
 
-    // Permissions check
-    val canSeeTeamMembers = isAdmin || (user?.showAllTeamMembers == true)
-    val canSeeHelp = isAdmin || (user?.showHelpMenu == true)
-    val canSeeBusRoute = isAdmin || (user?.showBusRoute == true)
-    val canSeeHelpDesk = isAdmin || (user?.showTransportHelpDesk == true)
-    val canSeeAiAssistant = isAdmin || (user?.showAiAssistant == true)
+    // Strict default-deny until per-UID permissions have loaded (Admin retains full access)
+    val effectiveLoaded = isAdmin || permissionsLoaded
+    val canSeeTeamMembers = isAdmin || (effectiveLoaded && user?.showAllTeamMembers == true)
+    val canSeeBusRoute = isAdmin || (effectiveLoaded && user?.showBusRoute == true)
+    val canSeeHelpDesk = isAdmin || (effectiveLoaded && user?.showTransportHelpDesk == true)
+    val canSeeAiAssistant = isAdmin || (effectiveLoaded && user?.showAiAssistant == true)
 
     val menuItems = buildList {
         add(HamburgerDrawerItem("vehicles", "Vehicle Search", Icons.Default.DirectionsCar, "Search vehicles & members"))
@@ -92,9 +93,7 @@ fun AppHamburgerDrawerContent(
         if (canSeeTeamMembers) {
             add(HamburgerDrawerItem("team_members", "All Team Members", Icons.Default.Group, "Search full team directory"))
         }
-        if (canSeeHelp) {
-            add(HamburgerDrawerItem("help", "Help", Icons.Default.Help, "Support & admin contact"))
-        }
+        add(HamburgerDrawerItem("help", "Help", Icons.Default.Help, "Support & admin contact"))
         add(HamburgerDrawerItem("theme_customization", "Theme Customization", Icons.Default.Palette, "Accent colors & Dark Mode"))
         add(HamburgerDrawerItem("settings", "Settings", Icons.Default.Settings, "Font size & UI scaling"))
     }
@@ -167,12 +166,13 @@ fun AppHamburgerDrawerContent(
 
                     IconButton(
                         onClick = onCloseDrawer,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.testTag("drawer_close_button")
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Close Menu",
-                            tint = Color.White
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -252,11 +252,23 @@ fun AppHamburgerDrawerContent(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
 
-            // Footer branding
+            // Footer branding with authentic Firebase user profile name (never hardcoded "Denso")
+            val resolvedRole = if (isAdmin) "ADMIN" else "USER"
+            val resolvedUserName = user?.displayName
+                ?.trim()
+                ?.takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("Denso", ignoreCase = true) &&
+                        !it.equals("Denso User", ignoreCase = true)
+                }
+                ?: if (isAdmin) "Administrator" else "Verified User"
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("drawer_footer_profile"),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "DNHA ACADEMY • VERSION 2.0",
@@ -268,9 +280,22 @@ fun AppHamburgerDrawerContent(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Role: ${user?.role ?: "GUEST"} • User: ${user?.userId ?: "-"}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    text = "Role: $resolvedRole",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "User: $resolvedUserName",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

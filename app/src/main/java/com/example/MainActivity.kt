@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
                                 LoginScreen(
                                     authViewModel = authViewModel,
                                     onLoginSuccess = { loggedInUser ->
-                                        authViewModel.observeCurrentUser(loggedInUser.userId)
+                                        authViewModel.observeUserPermissions(loggedInUser.userId)
                                     }
                                 )
                             } else {
@@ -208,7 +208,8 @@ class MainActivity : ComponentActivity() {
                                             user = activeUser,
                                             searchViewModel = searchViewModel,
                                             onLogoutClick = { authViewModel.logout(credentialManager) },
-                                            initialTab = initialUserTab
+                                            initialTab = initialUserTab,
+                                            permissionsLoaded = authState.permissionsLoaded
                                         )
                                     }
                                 }

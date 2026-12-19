@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.TmsVehVikas1MasterData
 import com.example.data.model.DatasetImportHistory
 import com.example.data.model.UserAccount
+import com.example.data.model.UserPermissionProfile
 import com.example.data.model.VehicleDatasetBackup
 import com.example.data.model.VehicleRecord
 import com.example.data.repository.AuthRepository
@@ -42,7 +43,8 @@ data class AdminUiState(
     val uploadedFileName: String? = null,
     val uploadedFileContent: String? = null,
     val parsedPreviewRows: List<ParsedRecordPreview> = emptyList(),
-    val parsedRecordsToImport: List<VehicleRecord> = emptyList()
+    val parsedRecordsToImport: List<VehicleRecord> = emptyList(),
+    val savingPermissionUid: String? = null
 )
 
 class AdminViewModel(
@@ -58,6 +60,8 @@ class AdminViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    val allUserPermissions: StateFlow<List<UserPermissionProfile>> = authRepository.allUserPermissionsFlow
 
     val allRecords: StateFlow<List<VehicleRecord>> = vehicleRepository.getAllRecordsFlow().stateIn(
         scope = viewModelScope,
@@ -79,6 +83,38 @@ class AdminViewModel(
 
     fun setSelectedTab(index: Int) {
         _uiState.update { it.copy(selectedTab = index, actionMessage = null, errorMessage = null) }
+    }
+
+    fun saveUserPermissions(profile: UserPermissionProfile) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    savingPermissionUid = profile.uid,
+                    actionMessage = null,
+                    errorMessage = null
+                )
+            }
+            val result = authRepository.saveUserPermissionProfile(profile)
+            if (result.isSuccess) {
+                val targetName = profile.displayName.ifBlank { profile.uid }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        savingPermissionUid = null,
+                        actionMessage = "Saved permissions for $targetName."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        savingPermissionUid = null,
+                        errorMessage = "Failed to save permissions: ${result.exceptionOrNull()?.message ?: "Permission denied"}"
+                    )
+                }
+            }
+        }
     }
 
     fun setColumnPermission(user: UserAccount, columnKey: String, enabled: Boolean) {

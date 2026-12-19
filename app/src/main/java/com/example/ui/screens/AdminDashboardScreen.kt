@@ -161,6 +161,7 @@ fun AdminDashboardScreen(
     val searchState by searchViewModel.searchState.collectAsState()
     val searchResults by searchViewModel.searchResults.collectAsState()
     val normalUsers by adminViewModel.normalUsers.collectAsState()
+    val allUserPermissions by adminViewModel.allUserPermissions.collectAsState()
     val backups by adminViewModel.backups.collectAsState()
     val importHistory by adminViewModel.importHistory.collectAsState()
 
@@ -412,15 +413,13 @@ fun AdminDashboardScreen(
                     )
                 }
                 4 -> {
-                    // TAB 4: GRANULAR USER PERMISSION MANAGEMENT
-                    AdminPermissionsTab(
-                        users = normalUsers,
+                    // TAB 4: PER-UID FIREBASE USER ACCESS & PERMISSIONS
+                    com.example.ui.components.AdminUserPermissionsSection(
+                        profiles = allUserPermissions,
                         isProcessing = adminState.isProcessing,
-                        onSetColumnPermission = { userAccount, columnKey, enabled ->
-                            adminViewModel.setColumnPermission(userAccount, columnKey, enabled)
-                        },
-                        onSetAllPermissions = { userId, enabled ->
-                            adminViewModel.setAllPermissionsForUser(userId, enabled)
+                        savingUid = adminState.savingPermissionUid,
+                        onSavePermissions = { updatedProfile ->
+                            adminViewModel.saveUserPermissions(updatedProfile)
                         }
                     )
                 }

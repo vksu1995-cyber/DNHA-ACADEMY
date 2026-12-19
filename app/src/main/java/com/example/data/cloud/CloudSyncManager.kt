@@ -5,7 +5,11 @@ import android.util.Log
 import com.example.R
 import com.example.data.local.UserDao
 import com.example.data.local.VehicleDao
+import com.example.data.model.ModuleAccess
+import com.example.data.model.SimpleModuleAccess
 import com.example.data.model.UserAccount
+import com.example.data.model.UserPermissionModules
+import com.example.data.model.UserPermissionProfile
 import com.example.data.model.VehicleRecord
 import com.example.data.util.VehicleNormalizer
 import com.example.firebase.OperationType
@@ -59,6 +63,7 @@ class CloudSyncManager(
         const val COLLECTION_VEHICLES = "vehicles"
         const val COLLECTION_VEHICLE_DIRECTORY = "vehicle_directory"
         const val COLLECTION_ACCESS_PROFILES = "access_profiles"
+        const val COLLECTION_USER_PERMISSIONS = "userPermissions"
         const val COLLECTION_USERS = "users"
         const val COLLECTION_ADMINS = "admins"
         const val PROFILE_DOC_DENSO = "Denso"
@@ -69,6 +74,8 @@ class CloudSyncManager(
     private var vehicleListenerRegistration: ListenerRegistration? = null
     private var directoryListenerRegistration: ListenerRegistration? = null
     private var profileListenerRegistration: ListenerRegistration? = null
+    private var userPermissionListenerRegistration: ListenerRegistration? = null
+    private var allPermissionsListenerRegistration: ListenerRegistration? = null
 
     @Volatile
     private var activeUid: String? = null
@@ -76,13 +83,25 @@ class CloudSyncManager(
     @Volatile
     private var activeIsAdmin: Boolean = false
 
+    @Volatile
+    private var activeResolvedDisplayName: String = "Verified User"
+
     private val _syncStatus = MutableStateFlow<CloudSyncStatus>(
-        CloudSyncStatus.LocalOnly("Sign in with Google to enable live Cloud Sync")
+        CloudSyncStatus.LocalOnly("Sign in to enable live Cloud Sync")
     )
     val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
 
     private val _isCloudAvailable = MutableStateFlow(false)
     val isCloudAvailable: StateFlow<Boolean> = _isCloudAvailable.asStateFlow()
+
+    private val _currentPermissionProfile = MutableStateFlow<UserPermissionProfile?>(null)
+    val currentPermissionProfile: StateFlow<UserPermissionProfile?> = _currentPermissionProfile.asStateFlow()
+
+    private val _permissionsLoaded = MutableStateFlow(false)
+    val permissionsLoaded: StateFlow<Boolean> = _permissionsLoaded.asStateFlow()
+
+    private val _allUserPermissions = MutableStateFlow<List<UserPermissionProfile>>(emptyList())
+    val allUserPermissions: StateFlow<List<UserPermissionProfile>> = _allUserPermissions.asStateFlow()
 
     init {
         initFirestoreInstance()
@@ -134,44 +153,124 @@ class CloudSyncManager(
     }
 
     /**
-     * Called strictly after Google Sign-In succeeds. Upserts the signed-in user's profile doc
-     * and attaches scoped real-time snapshot listeners.
+     * Called strictly after Firebase Authentication succeeds.
+     * Resolves the real display name (Google displayName -> Firestore profile -> neutral fallback),
+     * ensures the user's strictly default-denied `/userPermissions/{uid}` document exists without
+     * overwriting existing permissions, and attaches UID-scoped real-time listeners.
+     *
+     * @return The resolved display name (never hardcoded "Denso").
      */
-    suspend fun onUserAuthenticated(firebaseUser: FirebaseUser, isAdmin: Boolean) {
+    suspend fun onUserAuthenticated(firebaseUser: FirebaseUser, isAdmin: Boolean): String {
         val uid = firebaseUser.uid
-        if (uid.isBlank()) return
+        if (uid.isBlank()) return if (isAdmin) "Administrator" else "Verified User"
         activeUid = uid
         activeIsAdmin = isAdmin
+        _permissionsLoaded.value = false
 
-        val db = firestore ?: return
-        upsertSignedInUserProfile(db, firebaseUser, isAdmin)
+        val db = firestore
+        val authDisplayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+        val fallbackName = if (isAdmin) "Administrator" else "Verified User"
+
+        if (db == null) {
+            val resolved = authDisplayName ?: fallbackName
+            activeResolvedDisplayName = resolved
+            _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
+                uid = uid,
+                displayName = resolved,
+                email = firebaseUser.email.orEmpty(),
+                phoneNumber = firebaseUser.phoneNumber.orEmpty(),
+                isAdmin = isAdmin
+            )
+            _permissionsLoaded.value = true
+            return resolved
+        }
+
+        val resolvedName = resolveAuthenticDisplayName(db, firebaseUser, isAdmin)
+        activeResolvedDisplayName = resolvedName
+
+        upsertSignedInUserProfile(db, firebaseUser, resolvedName, isAdmin)
+        ensureUserPermissionDoc(db, firebaseUser, resolvedName, isAdmin)
         if (isAdmin) {
             ensureDensoAccessProfileDoc(db, uid)
         }
         startRealtimeListeners()
+        return resolvedName
+    }
+
+    private suspend fun resolveAuthenticDisplayName(
+        db: FirebaseFirestore,
+        firebaseUser: FirebaseUser,
+        isAdmin: Boolean
+    ): String {
+        val authName = firebaseUser.displayName?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("Denso", ignoreCase = true) && !it.equals("Denso User", ignoreCase = true)
+        }
+        if (authName != null) return authName.take(80)
+
+        // For email/password or Phone OTP users without Auth displayName, read registered Firestore profile
+        val existingProfileName = try {
+            val userDoc = db.collection(COLLECTION_USERS).document(firebaseUser.uid).get().await()
+            userDoc.getString("displayName")?.trim()?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Denso", ignoreCase = true) &&
+                    !it.equals("Denso User", ignoreCase = true) &&
+                    !it.contains("@")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (existingProfileName != null) return existingProfileName.take(80)
+
+        val existingPermName = try {
+            val permDoc = db.collection(COLLECTION_USER_PERMISSIONS).document(firebaseUser.uid).get().await()
+            permDoc.getString("displayName")?.trim()?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Denso", ignoreCase = true) &&
+                    !it.equals("Denso User", ignoreCase = true) &&
+                    !it.contains("@")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (existingPermName != null) return existingPermName.take(80)
+
+        return if (isAdmin) "Administrator" else "Verified User"
     }
 
     private suspend fun upsertSignedInUserProfile(
         db: FirebaseFirestore,
         firebaseUser: FirebaseUser,
+        resolvedDisplayName: String,
         isAdmin: Boolean
     ) {
         val uid = firebaseUser.uid
         val docRef = db.collection(COLLECTION_USERS).document(uid)
         val docPath = "$COLLECTION_USERS/$uid"
-        val cleanName = (firebaseUser.displayName ?: if (isAdmin) "Administrator" else "Denso User")
-            .trim()
-            .ifBlank { "DNHA User" }
-            .take(80)
+        val cleanName = resolvedDisplayName.trim().ifBlank {
+            if (isAdmin) "Administrator" else "Verified User"
+        }.take(80)
         val cleanEmail = (firebaseUser.email ?: "").trim().take(120)
 
         try {
             val existingSnap = docRef.get().await()
             if (existingSnap.exists()) {
-                val updateData = mapOf(
-                    "displayName" to cleanName,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                val existingName = existingSnap.getString("displayName").orEmpty().trim()
+                val shouldUpdateName = !firebaseUser.displayName.isNullOrBlank() ||
+                    existingName.isBlank() ||
+                    existingName.equals("Denso", ignoreCase = true) ||
+                    existingName.equals("Denso User", ignoreCase = true)
+                val updateData = if (shouldUpdateName) {
+                    mapOf(
+                        "displayName" to cleanName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                } else {
+                    mapOf("updatedAt" to FieldValue.serverTimestamp())
+                }
                 docRef.update(updateData).await()
             } else {
                 val createData = buildMap<String, Any> {
@@ -188,6 +287,59 @@ class CloudSyncManager(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+        }
+    }
+
+    /**
+     * Initializes `/userPermissions/{uid}` ONLY if it does not already exist.
+     * Never overwrites existing Admin-configured permissions on login, refresh, or app update.
+     */
+    private suspend fun ensureUserPermissionDoc(
+        db: FirebaseFirestore,
+        firebaseUser: FirebaseUser,
+        resolvedDisplayName: String,
+        isAdmin: Boolean
+    ) {
+        val uid = firebaseUser.uid
+        val docRef = db.collection(COLLECTION_USER_PERMISSIONS).document(uid)
+        val docPath = "$COLLECTION_USER_PERMISSIONS/$uid"
+        val cleanEmail = firebaseUser.email.orEmpty().trim().take(120)
+        val cleanPhone = firebaseUser.phoneNumber.orEmpty().trim().take(30)
+
+        try {
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val parsed = parseUserPermissionDoc(existing)
+                if (parsed != null) {
+                    _currentPermissionProfile.value = parsed
+                    _permissionsLoaded.value = true
+                }
+            } else {
+                val defaultProfile = UserPermissionProfile.defaultForUser(
+                    uid = uid,
+                    displayName = resolvedDisplayName,
+                    email = cleanEmail,
+                    phoneNumber = cleanPhone,
+                    isAdmin = isAdmin
+                )
+                val payload = buildUserPermissionCreateMap(defaultProfile, uid)
+                docRef.set(payload).await()
+                _currentPermissionProfile.value = defaultProfile
+                _permissionsLoaded.value = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            // Strict default-deny fallback if network/rules prevent initial permission read
+            _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
+                uid = uid,
+                displayName = resolvedDisplayName,
+                email = cleanEmail,
+                phoneNumber = cleanPhone,
+                isAdmin = isAdmin
+            )
+            _permissionsLoaded.value = true
         }
     }
 
@@ -236,6 +388,8 @@ class CloudSyncManager(
         vehicleListenerRegistration?.remove()
         directoryListenerRegistration?.remove()
         profileListenerRegistration?.remove()
+        userPermissionListenerRegistration?.remove()
+        allPermissionsListenerRegistration?.remove()
 
         _syncStatus.value = CloudSyncStatus.Syncing
 
@@ -267,6 +421,39 @@ class CloudSyncManager(
                             }
                         }
                     }
+
+                // Single collection listener for Admin Panel -> USER ACCESS & PERMISSIONS
+                allPermissionsListenerRegistration = db.collection(COLLECTION_USER_PERMISSIONS)
+                    .addSnapshotListener { snapshots, err ->
+                        if (err != null) {
+                            if (Firebase.auth.currentUser?.uid == uid) {
+                                handleFirestoreError(err, OperationType.LIST, COLLECTION_USER_PERMISSIONS)
+                            }
+                            return@addSnapshotListener
+                        }
+                        if (snapshots != null) {
+                            val list = snapshots.documents
+                                .mapNotNull { parseUserPermissionDoc(it) }
+                                .sortedWith(
+                                    compareByDescending<UserPermissionProfile> { it.isAdmin }
+                                        .thenBy { it.displayName.lowercase() }
+                                )
+                            _allUserPermissions.value = list
+                            val ownProfile = list.firstOrNull { it.uid == uid }
+                            if (ownProfile != null) {
+                                _currentPermissionProfile.value = ownProfile
+                            } else if (_currentPermissionProfile.value == null) {
+                                _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
+                                    uid = uid,
+                                    displayName = activeResolvedDisplayName,
+                                    email = currentUser.email.orEmpty(),
+                                    phoneNumber = currentUser.phoneNumber.orEmpty(),
+                                    isAdmin = true
+                                )
+                            }
+                            _permissionsLoaded.value = true
+                        }
+                    }
             } else {
                 // Non-Admin authenticated users query ONLY the non-PII tenant-scoped directory
                 val dirPath = COLLECTION_VEHICLE_DIRECTORY
@@ -295,30 +482,38 @@ class CloudSyncManager(
                             }
                         }
                     }
-            }
 
-            // Listen to single access profile document (`access_profiles/Denso`) using `get`
-            val profilePath = "$COLLECTION_ACCESS_PROFILES/$PROFILE_DOC_DENSO"
-            profileListenerRegistration = db.collection(COLLECTION_ACCESS_PROFILES)
-                .document(PROFILE_DOC_DENSO)
-                .addSnapshotListener { doc, err ->
-                    if (err != null) {
-                        if (Firebase.auth.currentUser?.uid == uid) {
-                            handleFirestoreError(err, OperationType.GET, profilePath)
-                        }
-                        return@addSnapshotListener
-                    }
-                    if (doc != null && doc.exists()) {
-                        scope.launch {
-                            try {
-                                syncProfileDocIntoRoom(doc)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
+                // Single UID-scoped real-time listener on `/userPermissions/{uid}` (strict default-deny)
+                val userPermPath = "$COLLECTION_USER_PERMISSIONS/$uid"
+                userPermissionListenerRegistration = db.collection(COLLECTION_USER_PERMISSIONS)
+                    .document(uid)
+                    .addSnapshotListener { doc, err ->
+                        if (err != null) {
+                            if (Firebase.auth.currentUser?.uid == uid) {
+                                handleFirestoreError(err, OperationType.GET, userPermPath)
+                                _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
+                                    uid = uid,
+                                    displayName = activeResolvedDisplayName,
+                                    email = currentUser.email.orEmpty(),
+                                    phoneNumber = currentUser.phoneNumber.orEmpty(),
+                                    isAdmin = false
+                                )
+                                _permissionsLoaded.value = true
                             }
+                            return@addSnapshotListener
                         }
+                        if (Firebase.auth.currentUser?.uid != uid) return@addSnapshotListener
+                        val parsed = if (doc != null && doc.exists()) parseUserPermissionDoc(doc) else null
+                        _currentPermissionProfile.value = parsed ?: UserPermissionProfile.defaultForUser(
+                            uid = uid,
+                            displayName = activeResolvedDisplayName,
+                            email = currentUser.email.orEmpty(),
+                            phoneNumber = currentUser.phoneNumber.orEmpty(),
+                            isAdmin = false
+                        )
+                        _permissionsLoaded.value = true
                     }
-                }
+            }
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, COLLECTION_VEHICLES)
             _syncStatus.value = CloudSyncStatus.LocalOnly("Cloud sync unavailable; using local cache")
@@ -701,6 +896,162 @@ class CloudSyncManager(
         replaceAllCloudRecords(localRecords)
     }
 
+    private fun parseUserPermissionDoc(doc: DocumentSnapshot): UserPermissionProfile? {
+        return try {
+            val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
+            val displayName = doc.getString("displayName")?.trim().orEmpty()
+            val email = doc.getString("email")?.trim().orEmpty()
+            val phone = doc.getString("phoneNumber")?.trim().orEmpty()
+            val role = if (doc.getString("role") == "ADMIN") "ADMIN" else "USER"
+            val status = if (doc.getString("accountStatus") == "DISABLED") "DISABLED" else "ACTIVE"
+
+            @Suppress("UNCHECKED_CAST")
+            val modulesMap = doc.get("modules") as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val busMap = modulesMap?.get("busRoutes") as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val helpDeskMap = modulesMap?.get("helpDesk") as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val aiMap = modulesMap?.get("aiAssistant") as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val teamMap = modulesMap?.get("teamMembers") as? Map<String, Any?>
+
+            val updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.toDate()?.time ?: 0L
+
+            UserPermissionProfile(
+                uid = uid,
+                displayName = displayName.ifBlank { if (role == "ADMIN") "Administrator" else "Verified User" },
+                email = email,
+                phoneNumber = phone,
+                role = role,
+                accountStatus = status,
+                modules = UserPermissionModules(
+                    vehicleSearch = ModuleAccess(view = true, search = true),
+                    busRoutes = ModuleAccess(
+                        view = busMap?.get("view") as? Boolean ?: false,
+                        search = busMap?.get("search") as? Boolean ?: false
+                    ),
+                    helpDesk = SimpleModuleAccess(
+                        view = helpDeskMap?.get("view") as? Boolean ?: false
+                    ),
+                    aiAssistant = SimpleModuleAccess(
+                        view = aiMap?.get("view") as? Boolean ?: false
+                    ),
+                    teamMembers = ModuleAccess(
+                        view = teamMap?.get("view") as? Boolean ?: false,
+                        search = teamMap?.get("search") as? Boolean ?: false
+                    )
+                ),
+                showName = doc.getBoolean("showName") ?: false,
+                showMemberNo = doc.getBoolean("showMemberNo") ?: false,
+                showMobile = doc.getBoolean("showMobile") ?: false,
+                showDepartment = doc.getBoolean("showDepartment") ?: false,
+                showHelpMenu = doc.getBoolean("showHelpMenu") ?: true,
+                updatedBy = doc.getString("updatedBy").orEmpty(),
+                updatedAtMillis = updatedAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildModulesPayloadMap(profile: UserPermissionProfile): Map<String, Any> {
+        val isNormalUser = profile.role != "ADMIN"
+        return mapOf(
+            "vehicleSearch" to mapOf(
+                // Vehicle Search stays permanently enabled for authenticated normal users
+                "view" to if (isNormalUser) true else profile.modules.vehicleSearch.view,
+                "search" to if (isNormalUser) true else profile.modules.vehicleSearch.search
+            ),
+            "busRoutes" to mapOf(
+                "view" to profile.modules.busRoutes.view,
+                "search" to (profile.modules.busRoutes.view && profile.modules.busRoutes.search)
+            ),
+            "helpDesk" to mapOf(
+                "view" to profile.modules.helpDesk.view
+            ),
+            "aiAssistant" to mapOf(
+                "view" to profile.modules.aiAssistant.view
+            ),
+            "teamMembers" to mapOf(
+                "view" to profile.modules.teamMembers.view,
+                "search" to (profile.modules.teamMembers.view && profile.modules.teamMembers.search)
+            )
+        )
+    }
+
+    private fun buildUserPermissionCreateMap(
+        profile: UserPermissionProfile,
+        actorUid: String
+    ): Map<String, Any> = buildMap {
+        put("uid", profile.uid)
+        put("displayName", profile.displayName.trim().ifBlank { "Verified User" }.take(80))
+        if (profile.email.isNotBlank()) put("email", profile.email.trim().take(120))
+        if (profile.phoneNumber.isNotBlank()) put("phoneNumber", profile.phoneNumber.trim().take(30))
+        put("role", if (profile.role == "ADMIN") "ADMIN" else "USER")
+        put("accountStatus", if (profile.accountStatus == "DISABLED") "DISABLED" else "ACTIVE")
+        put("modules", buildModulesPayloadMap(profile))
+        put("showName", profile.showName)
+        put("showMemberNo", profile.showMemberNo)
+        put("showMobile", profile.showMobile)
+        put("showDepartment", profile.showDepartment)
+        put("showHelpMenu", profile.showHelpMenu)
+        put("updatedBy", actorUid)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    /**
+     * Admin-only operation to save module & field permissions for ONE specific Firebase UID.
+     * Preserves immutable `uid` and `createdAt`, sets `updatedBy = adminUid` and server timestamp.
+     */
+    suspend fun saveUserPermissionProfile(profile: UserPermissionProfile): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val db = firestore ?: return@withContext Result.failure(
+                IllegalStateException("Cloud Database is unavailable.")
+            )
+            val targetUid = profile.uid.trim()
+            if (targetUid.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid user UID."))
+            }
+            if (!activeIsAdmin) {
+                return@withContext Result.failure(
+                    SecurityException("Only authorized Administrators can modify user permissions.")
+                )
+            }
+            val docPath = "$COLLECTION_USER_PERMISSIONS/$targetUid"
+            try {
+                val adminUid = requireUid()
+                val docRef = db.collection(COLLECTION_USER_PERMISSIONS).document(targetUid)
+                val exists = docRef.get().await().exists()
+                if (exists) {
+                    val updateMap = buildMap<String, Any> {
+                        put("displayName", profile.displayName.trim().ifBlank { "Verified User" }.take(80))
+                        put("role", if (profile.role == "ADMIN") "ADMIN" else "USER")
+                        put("accountStatus", if (profile.accountStatus == "DISABLED") "DISABLED" else "ACTIVE")
+                        put("modules", buildModulesPayloadMap(profile))
+                        put("showName", profile.showName)
+                        put("showMemberNo", profile.showMemberNo)
+                        put("showMobile", profile.showMobile)
+                        put("showDepartment", profile.showDepartment)
+                        put("showHelpMenu", profile.showHelpMenu)
+                        put("updatedBy", adminUid)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    docRef.update(updateMap).await()
+                } else {
+                    docRef.set(buildUserPermissionCreateMap(profile, adminUid)).await()
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, docPath)
+                Result.failure(e)
+            }
+        }
+
     suspend fun syncUserPermissionsToCloud(user: UserAccount): Result<Unit> = withContext(Dispatchers.IO) {
         val db = firestore ?: return@withContext Result.success(Unit)
         val docId = user.userId.take(64).ifBlank { PROFILE_DOC_DENSO }
@@ -730,8 +1081,16 @@ class CloudSyncManager(
         directoryListenerRegistration = null
         profileListenerRegistration?.remove()
         profileListenerRegistration = null
+        userPermissionListenerRegistration?.remove()
+        userPermissionListenerRegistration = null
+        allPermissionsListenerRegistration?.remove()
+        allPermissionsListenerRegistration = null
         activeUid = null
         activeIsAdmin = false
-        _syncStatus.value = CloudSyncStatus.LocalOnly("Local Offline Mode")
+        activeResolvedDisplayName = "Verified User"
+        _currentPermissionProfile.value = null
+        _permissionsLoaded.value = false
+        _allUserPermissions.value = emptyList()
+        _syncStatus.value = CloudSyncStatus.LocalOnly("Signed out")
     }
 }

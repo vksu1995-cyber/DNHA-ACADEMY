@@ -320,6 +320,7 @@ fun LoginScreen(
 
                     // Error / Info Feedback Banners
                     if (uiState.errorMessage != null) {
+                        val msg = uiState.errorMessage ?: ""
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -328,13 +329,32 @@ fun LoginScreen(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.errorContainer
                         ) {
-                            Text(
-                                text = uiState.errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                                textAlign = TextAlign.Center
-                            )
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (msg.contains("disabled", ignoreCase = true) && selectedTab != AuthMethodTab.GOOGLE) {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            authViewModel.clearError()
+                                            selectedTab = AuthMethodTab.GOOGLE
+                                        },
+                                        modifier = Modifier.testTag("switch_to_google_button")
+                                    ) {
+                                        Text(
+                                            text = "Switch to Google Sign-In",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

@@ -4,11 +4,14 @@ import com.example.data.cloud.CloudSyncManager
 import com.example.data.local.InitialDataSeeder
 import com.example.data.local.UserDao
 import com.example.data.model.UserAccount
+import com.example.data.model.UserPermissionProfile
 import com.example.firebase.GoogleAuthManager
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
 sealed class AuthResult {
@@ -20,6 +23,18 @@ class AuthRepository(
     private val userDao: UserDao,
     private val cloudSyncManager: CloudSyncManager? = null
 ) {
+    private val fallbackPermissionProfile = MutableStateFlow<UserPermissionProfile?>(null)
+    private val fallbackPermissionsLoaded = MutableStateFlow(true)
+    private val fallbackAllUserPermissions = MutableStateFlow<List<UserPermissionProfile>>(emptyList())
+
+    val currentPermissionProfileFlow: StateFlow<UserPermissionProfile?>
+        get() = cloudSyncManager?.currentPermissionProfile ?: fallbackPermissionProfile
+
+    val permissionsLoadedFlow: StateFlow<Boolean>
+        get() = cloudSyncManager?.permissionsLoaded ?: fallbackPermissionsLoaded
+
+    val allUserPermissionsFlow: StateFlow<List<UserPermissionProfile>>
+        get() = cloudSyncManager?.allUserPermissions ?: fallbackAllUserPermissions
 
     fun getAllUsersFlow(): Flow<List<UserAccount>> = userDao.getAllUsersFlow()
 
@@ -28,8 +43,9 @@ class AuthRepository(
     fun getUserFlow(userId: String): Flow<UserAccount?> = userDao.getUserByIdFlow(userId)
 
     /**
-     * Resolves an authenticated Google/Firebase session into the local RBAC profile,
-     * registers user profile in Firestore, and starts UID-scoped real-time listeners.
+     * Resolves an authenticated Firebase session into a UID-scoped profile with strict
+     * default-deny permissions, registers/reads the real Firestore profile name, and starts
+     * UID-scoped real-time permission listeners.
      */
     suspend fun resolveFirebaseSession(firebaseUser: FirebaseUser): AuthResult = withContext(Dispatchers.IO) {
         try {
@@ -42,30 +58,43 @@ class AuthRepository(
                 cloudSyncManager?.checkIsCloudAdmin(uid) ?: false
             }
 
-            val role = if (isCloudAdmin) "ADMIN" else "USER"
-            val targetUserId = if (isCloudAdmin) "Admin" else "Denso"
-            val account = userDao.getUserById(targetUserId)
-                ?: InitialDataSeeder.getDefaultUsers().first { it.userId == targetUserId }.also {
-                    userDao.insertUser(it)
-                }
-
-            cloudSyncManager?.onUserAuthenticated(
+            val resolvedName = cloudSyncManager?.onUserAuthenticated(
                 firebaseUser = firebaseUser,
                 isAdmin = isCloudAdmin
-            )
+            ) ?: firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (isCloudAdmin) "Administrator" else "Verified User"
 
-            userDao.updateLastLogin(account.userId, System.currentTimeMillis())
-            val resolvedAccount = account.copy(
-                displayName = firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: account.displayName,
-                role = role
-            )
-            AuthResult.Success(resolvedAccount, isCloudAuthenticated = true)
+            val liveProfile = cloudSyncManager?.currentPermissionProfile?.value
+                ?.takeIf { it.uid == uid }
+                ?: UserPermissionProfile.defaultForUser(
+                    uid = uid,
+                    displayName = resolvedName,
+                    email = firebaseUser.email.orEmpty(),
+                    phoneNumber = firebaseUser.phoneNumber.orEmpty(),
+                    isAdmin = isCloudAdmin
+                )
+
+            // Ensure real admin flag cannot be downgraded if verified admin email/doc exists
+            val effectiveProfile = if (isCloudAdmin && !liveProfile.isAdmin) {
+                liveProfile.copy(role = "ADMIN", displayName = resolvedName)
+            } else {
+                liveProfile.copy(displayName = liveProfile.displayName.ifBlank { resolvedName })
+            }
+
+            AuthResult.Success(effectiveProfile.toUserAccountProjection(), isCloudAuthenticated = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AuthResult.Error("Unable to verify Google account session. Please try again.")
+            AuthResult.Error("Unable to verify authenticated session. Please try again.")
         }
     }
+
+    suspend fun saveUserPermissionProfile(profile: UserPermissionProfile): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val manager = cloudSyncManager
+                ?: return@withContext Result.failure(IllegalStateException("Cloud Database is unavailable."))
+            manager.saveUserPermissionProfile(profile)
+        }
 
     fun stopCloudSync() {
         cloudSyncManager?.stop()

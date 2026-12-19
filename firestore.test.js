@@ -11,6 +11,8 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const DATABASE_ID = "ai-studio-android-dnhaacad-2e06a7c2-39da-4c1d-a77e-9111184523ec";
 const ADMIN_UID = "admin_uid_001";
 const ADMIN_EMAIL = "vksu1995@gmail.com";
+const SECOND_ADMIN_UID = "admin_uid_002";
+const SECOND_ADMIN_EMAIL = "vshobha784@gmail.com";
 const ALICE_UID = "user_alice_123";
 const BOB_UID = "user_bob_456";
 
@@ -156,6 +158,31 @@ test("Spoofed unverified admin email is rejected from admin operations", async (
   );
   await assertFails(
     spoofedAdminDb.collection("users").doc("spoof_uid").set(validUserPayload("spoof_uid", "ADMIN"))
+  );
+});
+
+test("Second admin email vshobha784@gmail.com works only when email_verified is true", async () => {
+  const unverifiedSecondDb = getDb(
+    testEnv.authenticatedContext("spoof_second_uid", {
+      email: SECOND_ADMIN_EMAIL,
+      email_verified: false,
+    })
+  );
+  await assertFails(
+    unverifiedSecondDb.collection("vehicles").doc("p1_unverified_second").set(validVehiclePayload("spoof_second_uid"))
+  );
+
+  const verifiedSecondDb = getDb(
+    testEnv.authenticatedContext(SECOND_ADMIN_UID, {
+      email: SECOND_ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  await assertSucceeds(
+    verifiedSecondDb.collection("vehicles").doc("p1_verified_second").set(validVehiclePayload(SECOND_ADMIN_UID))
+  );
+  await assertSucceeds(
+    verifiedSecondDb.collection("access_profiles").doc("Denso").set(validAccessProfilePayload(SECOND_ADMIN_UID))
   );
 });
 
@@ -362,3 +389,219 @@ test("Rejects future timestamps, ghost fields, invalid IDs, and oversized string
     adminDb.collection("vehicles").doc("bad$id!").set(validVehiclePayload(ADMIN_UID))
   );
 });
+
+// -----------------------------------------------------------------------------
+// 5. Per-UID /userPermissions/{uid} Zero-Trust Default-Deny Tests
+// -----------------------------------------------------------------------------
+function validUserPermissionPayload(uid, extra = {}) {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    uid,
+    displayName: "Vikas Kumar",
+    email: "user@example.com",
+    role: "USER",
+    accountStatus: "ACTIVE",
+    modules: {
+      vehicleSearch: { view: true, search: true },
+      busRoutes: { view: false, search: false },
+      helpDesk: { view: false },
+      aiAssistant: { view: false },
+      teamMembers: { view: false, search: false },
+    },
+    showName: false,
+    showMemberNo: false,
+    showMobile: false,
+    showDepartment: false,
+    showHelpMenu: true,
+    updatedBy: uid,
+    createdAt: ts,
+    updatedAt: ts,
+    ...extra,
+  };
+}
+
+test("Unauthenticated client is denied all /userPermissions access", async () => {
+  const unauthDb = getDb(testEnv.unauthenticatedContext());
+  await assertFails(unauthDb.collection("userPermissions").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("userPermissions").get());
+  await assertFails(
+    unauthDb.collection("userPermissions").doc(ALICE_UID).set(validUserPermissionPayload(ALICE_UID))
+  );
+});
+
+test("Normal user can ONLY create strictly default-denied /userPermissions/{uid} doc and cannot self-escalate", async () => {
+  const aliceDb = getDb(
+    testEnv.authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+  );
+  const bobDb = getDb(
+    testEnv.authenticatedContext(BOB_UID, {
+      email: "bob@example.com",
+      email_verified: true,
+    })
+  );
+
+  // Alice CANNOT create doc with restricted module enabled
+  await assertFails(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(
+      validUserPermissionPayload(ALICE_UID, {
+        modules: {
+          vehicleSearch: { view: true, search: true },
+          busRoutes: { view: true, search: true },
+          helpDesk: { view: false },
+          aiAssistant: { view: false },
+          teamMembers: { view: false, search: false },
+        },
+      })
+    )
+  );
+
+  // Alice CANNOT create doc with ADMIN role
+  await assertFails(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(
+      validUserPermissionPayload(ALICE_UID, { role: "ADMIN" })
+    )
+  );
+
+  // Alice CANNOT create doc with PII columns enabled
+  await assertFails(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(
+      validUserPermissionPayload(ALICE_UID, { showMobile: true })
+    )
+  );
+
+  // Alice CAN create strictly default-denied USER doc
+  await assertSucceeds(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(validUserPermissionPayload(ALICE_UID))
+  );
+
+  // Alice CAN read her own permission doc
+  await assertSucceeds(aliceDb.collection("userPermissions").doc(ALICE_UID).get());
+
+  // Alice CANNOT list all userPermissions or read Bob's doc
+  await assertFails(aliceDb.collection("userPermissions").get());
+  await assertFails(bobDb.collection("userPermissions").doc(ALICE_UID).get());
+
+  // Alice CANNOT update her own role, status, or module permissions
+  await assertFails(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).update({
+      modules: {
+        vehicleSearch: { view: true, search: true },
+        busRoutes: { view: true, search: true },
+        helpDesk: { view: false },
+        aiAssistant: { view: false },
+        teamMembers: { view: false, search: false },
+      },
+      updatedBy: ALICE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).update({
+      role: "ADMIN",
+      updatedBy: ALICE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Verified Admin can list and grant/revoke permissions for User A without affecting User B", async () => {
+  const aliceDb = getDb(
+    testEnv.authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+  );
+  const bobDb = getDb(
+    testEnv.authenticatedContext(BOB_UID, {
+      email: "bob@example.com",
+      email_verified: true,
+    })
+  );
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  const secondAdminDb = getDb(
+    testEnv.authenticatedContext(SECOND_ADMIN_UID, {
+      email: SECOND_ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  const spoofedAdminDb = getDb(
+    testEnv.authenticatedContext("spoof_perm_uid", {
+      email: ADMIN_EMAIL,
+      email_verified: false,
+    })
+  );
+
+  // Alice and Bob initialize default-denied permission docs
+  await assertSucceeds(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(
+      validUserPermissionPayload(ALICE_UID, { displayName: "Alice Sharma" })
+    )
+  );
+  await assertSucceeds(
+    bobDb.collection("userPermissions").doc(BOB_UID).set(
+      validUserPermissionPayload(BOB_UID, { displayName: "Bob Verma" })
+    )
+  );
+
+  // Unverified spoofed admin cannot list or update
+  await assertFails(spoofedAdminDb.collection("userPermissions").get());
+  await assertFails(
+    spoofedAdminDb.collection("userPermissions").doc(ALICE_UID).update({
+      showName: true,
+      updatedBy: "spoof_perm_uid",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Verified Admin can list all permission docs
+  await assertSucceeds(adminDb.collection("userPermissions").get());
+
+  // Admin grants busRoutes ONLY to Alice
+  await assertSucceeds(
+    adminDb.collection("userPermissions").doc(ALICE_UID).update({
+      modules: {
+        vehicleSearch: { view: true, search: true },
+        busRoutes: { view: true, search: true },
+        helpDesk: { view: false },
+        aiAssistant: { view: false },
+        teamMembers: { view: false, search: false },
+      },
+      updatedBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Verify Bob remains default-denied while Alice has busRoutes enabled
+  const bobSnap = await assertSucceeds(bobDb.collection("userPermissions").doc(BOB_UID).get());
+  if (bobSnap.data().modules.busRoutes.view !== false) {
+    throw new Error("Bob must remain default-denied when Alice is granted Bus Routes");
+  }
+
+  // Second verified admin revokes Alice's busRoutes access
+  await assertSucceeds(
+    secondAdminDb.collection("userPermissions").doc(ALICE_UID).update({
+      modules: {
+        vehicleSearch: { view: true, search: true },
+        busRoutes: { view: false, search: false },
+        helpDesk: { view: false },
+        aiAssistant: { view: false },
+        teamMembers: { view: false, search: false },
+      },
+      updatedBy: SECOND_ADMIN_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  const aliceSnap = await assertSucceeds(aliceDb.collection("userPermissions").doc(ALICE_UID).get());
+  if (aliceSnap.data().modules.busRoutes.view !== false) {
+    throw new Error("Alice busRoutes access must be revoked cleanly");
+  }
+});
+

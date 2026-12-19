@@ -214,5 +214,46 @@ class ExampleUnitTest {
         assertEquals("+919876543210", com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("+91 98765-43210"))
         assertEquals("+14155552671", com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("+14155552671"))
         assertEquals(null, com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("12345"))
+
+        assertTrue(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("vksu1995@gmail.com"))
+        assertTrue(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("VSHOBHA784@GMAIL.COM"))
+        assertFalse(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("random@gmail.com"))
+    }
+
+    @Test
+    fun testUserPermissionProfileDefaultsAndProjection() {
+        val defaultUser = com.example.data.model.UserPermissionProfile.defaultForUser(
+            uid = "uid_vikas_01",
+            displayName = "Vikas Kumar",
+            email = "vikas@example.com",
+            isAdmin = false
+        )
+        assertEquals("USER", defaultUser.role)
+        assertTrue(defaultUser.modules.vehicleSearch.view)
+        assertTrue(defaultUser.modules.vehicleSearch.search)
+        assertFalse(defaultUser.canViewBusRoutes)
+        assertFalse(defaultUser.canViewHelpDesk)
+        assertFalse(defaultUser.canViewAiAssistant)
+        assertFalse(defaultUser.canViewTeamMembers)
+        assertFalse(defaultUser.hasAnyDetailColumn)
+
+        val projection = defaultUser.toUserAccountProjection()
+        assertEquals("uid_vikas_01", projection.userId)
+        assertEquals("Vikas Kumar", projection.displayName)
+        assertFalse("Display name must never be hardcoded Denso", projection.displayName.equals("Denso", ignoreCase = true))
+        assertFalse(projection.showBusRoute)
+        assertFalse(projection.showTransportHelpDesk)
+        assertFalse(projection.showAiAssistant)
+        assertFalse(projection.showAllTeamMembers)
+
+        val granted = defaultUser.copy(
+            modules = defaultUser.modules.copy(
+                busRoutes = com.example.data.model.ModuleAccess(view = true, search = true)
+            )
+        )
+        assertTrue(granted.canViewBusRoutes)
+        assertFalse(granted.canViewHelpDesk)
+        assertTrue(granted.toUserAccountProjection().showBusRoute)
     }
 }
+

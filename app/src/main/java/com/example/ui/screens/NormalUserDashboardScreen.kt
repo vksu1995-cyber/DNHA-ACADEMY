@@ -120,7 +120,8 @@ fun NormalUserDashboardScreen(
     user: UserAccount?,
     searchViewModel: VehicleSearchViewModel,
     onLogoutClick: () -> Unit,
-    initialTab: String = "vehicles"
+    initialTab: String = "vehicles",
+    permissionsLoaded: Boolean = true
 ) {
     val searchState by searchViewModel.searchState.collectAsState()
     val searchResults by searchViewModel.searchResults.collectAsState()
@@ -144,18 +145,16 @@ fun NormalUserDashboardScreen(
         )
     }
 
-    // Configure search scope: Normal user without permission searches ONLY vehicle numbers
-    val showName = user?.showName == true
-    val showMemberNo = user?.showMemberNo == true
-    val showMobile = user?.showMobile == true
-    val showDepartment = user?.showDepartment == true
-    val showBusRoute = user?.showBusRoute == true
-    val showTransportHelpDesk = user?.showTransportHelpDesk == true
-    val showAiAssistant = user?.showAiAssistant == true
-    val showAllTeamMembers = user?.showAllTeamMembers == true
-    val showHelpMenu = user?.showHelpMenu == true
-    val showHamburgerMenu = user?.showHamburgerMenu == true
-    val canViewAllDetails = user?.hasAllDetailsPermission == true
+    // Strict default-deny until the user's UID-scoped Firestore permission document has loaded.
+    val showName = permissionsLoaded && user?.showName == true
+    val showMemberNo = permissionsLoaded && user?.showMemberNo == true
+    val showMobile = permissionsLoaded && user?.showMobile == true
+    val showDepartment = permissionsLoaded && user?.showDepartment == true
+    val showBusRoute = permissionsLoaded && user?.showBusRoute == true
+    val showTransportHelpDesk = permissionsLoaded && user?.showTransportHelpDesk == true
+    val showAiAssistant = permissionsLoaded && user?.showAiAssistant == true
+    val showAllTeamMembers = permissionsLoaded && user?.showAllTeamMembers == true
+    val canViewAllDetails = permissionsLoaded && user?.hasAllDetailsPermission == true
     val hasAnyDetailPermission = canViewAllDetails || showName || showMemberNo || showMobile || showDepartment
 
     data class UserTabItem(val id: String, val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
@@ -252,7 +251,7 @@ fun NormalUserDashboardScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = showHamburgerMenu,
+        gesturesEnabled = true,
         drawerContent = {
             AppHamburgerDrawerContent(
                 user = user,
@@ -268,7 +267,8 @@ fun NormalUserDashboardScreen(
                 },
                 onCloseDrawer = {
                     coroutineScope.launch { drawerState.close() }
-                }
+                },
+                permissionsLoaded = permissionsLoaded
             )
         }
     ) {
@@ -319,9 +319,7 @@ fun NormalUserDashboardScreen(
                     AppTopBar(
                         user = user,
                         syncStatus = searchState.syncStatus,
-                        onMenuClick = if (showHamburgerMenu) {
-                            { coroutineScope.launch { drawerState.open() } }
-                        } else null,
+                        onMenuClick = { coroutineScope.launch { drawerState.open() } },
                         onSyncClick = { searchViewModel.triggerManualSync() },
                         onHelpClick = { showHelpDialog = true },
                         onLogoutClick = onLogoutClick
@@ -361,16 +359,32 @@ fun NormalUserDashboardScreen(
 
             when (selectedTabId) {
                 "bus_routes" -> {
-                    BusRouteScreen(
-                        isAdmin = false,
-                        onBack = { selectedTabId = "vehicles" }
-                    )
+                    if (showBusRoute) {
+                        BusRouteScreen(
+                            isAdmin = false,
+                            onBack = { selectedTabId = "vehicles" }
+                        )
+                    } else {
+                        AccessDeniedCard(
+                            moduleName = "Bus Routes",
+                            isLoading = !permissionsLoaded,
+                            onReturnToVehicleSearch = { selectedTabId = "vehicles" }
+                        )
+                    }
                 }
                 "help_desk" -> {
-                    TransportHelpDeskScreen(
-                        isAdmin = false,
-                        onBack = { selectedTabId = "vehicles" }
-                    )
+                    if (showTransportHelpDesk) {
+                        TransportHelpDeskScreen(
+                            isAdmin = false,
+                            onBack = { selectedTabId = "vehicles" }
+                        )
+                    } else {
+                        AccessDeniedCard(
+                            moduleName = "Help Desk",
+                            isLoading = !permissionsLoaded,
+                            onReturnToVehicleSearch = { selectedTabId = "vehicles" }
+                        )
+                    }
                 }
                 "ai_assistant" -> {
                     if (showAiAssistant && user != null) {
@@ -382,6 +396,12 @@ fun NormalUserDashboardScreen(
                         AiAssistantScreen(
                             user = user,
                             aiViewModel = aiViewModel
+                        )
+                    } else {
+                        AccessDeniedCard(
+                            moduleName = "AI Assistant",
+                            isLoading = !permissionsLoaded,
+                            onReturnToVehicleSearch = { selectedTabId = "vehicles" }
                         )
                     }
                 }
@@ -399,6 +419,12 @@ fun NormalUserDashboardScreen(
                             viewModel = teamViewModel,
                             isAdmin = false,
                             onBack = { selectedTabId = "vehicles" }
+                        )
+                    } else {
+                        AccessDeniedCard(
+                            moduleName = "All Team Members",
+                            isLoading = !permissionsLoaded,
+                            onReturnToVehicleSearch = { selectedTabId = "vehicles" }
                         )
                     }
                 }
@@ -812,4 +838,82 @@ fun NormalUserDashboardScreen(
         }
     }
 }
+}
+
+@Composable
+private fun AccessDeniedCard(
+    moduleName: String,
+    isLoading: Boolean,
+    onReturnToVehicleSearch: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .testTag("access_denied_card")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = "Access Restricted",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = if (isLoading) "Verifying Access..." else "Access Restricted",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = if (isLoading) {
+                        "Checking your Firebase permissions for $moduleName. Restricted modules stay blocked until verified."
+                    } else {
+                        "You do not have permission to access $moduleName. Ask an authorized Administrator to enable it for your account."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                androidx.compose.material3.Button(
+                    onClick = onReturnToVehicleSearch,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("return_to_vehicle_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DirectionsCar,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Go to Vehicle Search")
+                }
+            }
+        }
+    }
 }

@@ -221,6 +221,43 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserPermission": {
+      "title": "UserPermission",
+      "description": "Per-UID module and column permission document. Default-deny for all restricted modules; writable only by verified administrators after creation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "DISABLED"] },
+        "modules": { "type": "object" },
+        "showName": { "type": "boolean" },
+        "showMemberNo": { "type": "boolean" },
+        "showMobile": { "type": "boolean" },
+        "showDepartment": { "type": "boolean" },
+        "showHelpMenu": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "accountStatus",
+        "modules",
+        "showName",
+        "showMemberNo",
+        "showMobile",
+        "showDepartment",
+        "showHelpMenu",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
     }
   },
   "firestore": {
@@ -228,13 +265,17 @@
       "schema": "UserProfile",
       "description": "Per-user authenticated profile records isolated strictly to owner or verified Admin."
     },
+    "/userPermissions/{userId}": {
+      "schema": "UserPermission",
+      "description": "Per-UID module access control documents. Users can read only their own; only verified Admins can modify permissions."
+    },
     "/admins/{adminUid}": {
       "schema": "AdminAccount",
       "description": "Delegated verified administrators authorized for full vehicle register management."
     },
     "/access_profiles/{profileId}": {
       "schema": "AccessProfile",
-      "description": "Granular standard-user visibility flags (read via single-document get, Admin-only write)."
+      "description": "Legacy UI visibility settings (preserved for migration compatibility, Admin-only write)."
     },
     "/vehicles/{vehicleId}": {
       "schema": "VehicleRecord",
