@@ -5,17 +5,19 @@ import com.example.data.local.InitialDataSeeder
 import com.example.data.local.UserDao
 import com.example.data.model.UserAccount
 import com.example.data.model.UserPermissionProfile
-import com.example.firebase.GoogleAuthManager
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 sealed class AuthResult {
     data class Success(val user: UserAccount, val isCloudAuthenticated: Boolean) : AuthResult()
+    data class EmailVerificationRequired(val email: String, val displayName: String) : AuthResult()
     data class Error(val message: String) : AuthResult()
 }
 
@@ -44,37 +46,68 @@ class AuthRepository(
 
     /**
      * Resolves an authenticated Firebase session into a UID-scoped profile with strict
-     * default-deny permissions, registers/reads the real Firestore profile name, and starts
-     * UID-scoped real-time permission listeners.
+     * default-deny permissions, forces a server reload to confirm emailVerified == true,
+     * verifies Admin status against the Firebase backend, registers/reads the real Firestore
+     * profile name, and starts UID-scoped real-time permission listeners.
+     *
+     * @param requireAdmin When true (Admin Login tab), non-admin accounts are immediately
+     * signed out and rejected before entering the application.
      */
-    suspend fun resolveFirebaseSession(firebaseUser: FirebaseUser): AuthResult = withContext(Dispatchers.IO) {
+    suspend fun resolveFirebaseSession(
+        firebaseUser: FirebaseUser,
+        requireAdmin: Boolean = false
+    ): AuthResult = withContext(Dispatchers.IO) {
         try {
+            // Always refresh Firebase user state from server before checking verification or accessing Firestore
+            val refreshedUser = try {
+                firebaseUser.reload().await()
+                com.google.firebase.Firebase.auth.currentUser ?: firebaseUser
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                firebaseUser
+            }
+
+            if (!refreshedUser.isEmailVerified) {
+                stopCloudSync()
+                return@withContext AuthResult.EmailVerificationRequired(
+                    email = refreshedUser.email.orEmpty(),
+                    displayName = refreshedUser.displayName.orEmpty()
+                )
+            }
+
             ensureDefaultUsers()
-            val uid = firebaseUser.uid
-            val isBootstrappedAdmin = GoogleAuthManager.isVerifiedBootstrappedAdmin(firebaseUser)
-            val isCloudAdmin = if (isBootstrappedAdmin) {
-                true
-            } else {
-                cloudSyncManager?.checkIsCloudAdmin(uid) ?: false
+            val uid = refreshedUser.uid
+            val isCloudAdmin = cloudSyncManager?.checkIsCloudAdmin(uid) ?: false
+
+            if (requireAdmin && !isCloudAdmin) {
+                stopCloudSync()
+                try {
+                    com.google.firebase.Firebase.auth.signOut()
+                } catch (_: Exception) {
+                }
+                return@withContext AuthResult.Error(
+                    "This account does not have authorized Administrator access."
+                )
             }
 
             val resolvedName = cloudSyncManager?.onUserAuthenticated(
-                firebaseUser = firebaseUser,
+                firebaseUser = refreshedUser,
                 isAdmin = isCloudAdmin
-            ) ?: firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (isCloudAdmin) "Administrator" else "Verified User"
+            ) ?: refreshedUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (isCloudAdmin) "Administrator" else "User"
 
             val liveProfile = cloudSyncManager?.currentPermissionProfile?.value
                 ?.takeIf { it.uid == uid }
                 ?: UserPermissionProfile.defaultForUser(
                     uid = uid,
                     displayName = resolvedName,
-                    email = firebaseUser.email.orEmpty(),
-                    phoneNumber = firebaseUser.phoneNumber.orEmpty(),
+                    email = refreshedUser.email.orEmpty(),
+                    phoneNumber = refreshedUser.phoneNumber.orEmpty(),
                     isAdmin = isCloudAdmin
                 )
 
-            // Ensure real admin flag cannot be downgraded if verified admin email/doc exists
+            // Ensure backend-verified admin flag cannot be downgraded by stale cache
             val effectiveProfile = if (isCloudAdmin && !liveProfile.isAdmin) {
                 liveProfile.copy(role = "ADMIN", displayName = resolvedName)
             } else {

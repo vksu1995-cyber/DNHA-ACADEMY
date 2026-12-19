@@ -605,3 +605,101 @@ test("Verified Admin can list and grant/revoke permissions for User A without af
   }
 });
 
+test("Backend /admins limit(1) role check passes only for authorized Admins", async () => {
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  const aliceDb = getDb(
+    testEnv.authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+  );
+  const spoofDb = getDb(
+    testEnv.authenticatedContext("spoof_role_check", {
+      email: ADMIN_EMAIL,
+      email_verified: false,
+    })
+  );
+
+  await assertSucceeds(adminDb.collection("admins").limit(1).get());
+  await assertFails(aliceDb.collection("admins").limit(1).get());
+  await assertFails(spoofDb.collection("admins").limit(1).get());
+});
+
+// -----------------------------------------------------------------------------
+// 6. Mandatory Email Verification Enforcement Across ALL Collections
+// -----------------------------------------------------------------------------
+test("Unverified authenticated email account is blocked from ALL protected collections", async () => {
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+
+  // Seed existing records as verified admin
+  await assertSucceeds(
+    adminDb.collection("access_profiles").doc("Denso").set(validAccessProfilePayload(ADMIN_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("vehicles").doc("p1_VEH_1_5866_345").set(validVehiclePayload(ADMIN_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("vehicle_directory").doc("p1_VEH_1_5866_345").set(validDirectoryPayload(ADMIN_UID))
+  );
+  const ts = new Date(Date.now() - 2000);
+  await assertSucceeds(
+    adminDb.collection("admins").doc("unverified_uid_999").set({
+      role: "ADMIN",
+      email: "fake@example.com",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Authenticated user whose email is NOT verified (email_verified: false)
+  const unverifiedUid = "unverified_uid_999";
+  const unverifiedDb = getDb(
+    testEnv.authenticatedContext(unverifiedUid, {
+      email: "fake@example.com",
+      email_verified: false,
+    })
+  );
+
+  // /users
+  await assertFails(unverifiedDb.collection("users").doc(unverifiedUid).get());
+  await assertFails(unverifiedDb.collection("users").doc(unverifiedUid).set(validUserPayload(unverifiedUid, "USER")));
+  await assertFails(unverifiedDb.collection("users").get());
+
+  // /userPermissions
+  await assertFails(unverifiedDb.collection("userPermissions").doc(unverifiedUid).get());
+  await assertFails(
+    unverifiedDb.collection("userPermissions").doc(unverifiedUid).set(validUserPermissionPayload(unverifiedUid))
+  );
+  await assertFails(unverifiedDb.collection("userPermissions").get());
+
+  // /admins (even if doc exists, email_verified: false blocks admin access & reads!)
+  await assertFails(unverifiedDb.collection("admins").doc(unverifiedUid).get());
+  await assertFails(unverifiedDb.collection("admins").limit(1).get());
+
+  // /access_profiles
+  await assertFails(unverifiedDb.collection("access_profiles").doc("Denso").get());
+  await assertFails(unverifiedDb.collection("access_profiles").get());
+
+  // /vehicles
+  await assertFails(unverifiedDb.collection("vehicles").doc("p1_VEH_1_5866_345").get());
+  await assertFails(unverifiedDb.collection("vehicles").get());
+  await assertFails(
+    unverifiedDb.collection("vehicles").doc("p9_unverified").set(validVehiclePayload(unverifiedUid))
+  );
+
+  // /vehicle_directory
+  await assertFails(unverifiedDb.collection("vehicle_directory").doc("p1_VEH_1_5866_345").get());
+  await assertFails(
+    unverifiedDb.collection("vehicle_directory").where("tenantId", "==", "dnha_academy").get()
+  );
+});

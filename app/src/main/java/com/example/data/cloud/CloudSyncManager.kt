@@ -84,7 +84,7 @@ class CloudSyncManager(
     private var activeIsAdmin: Boolean = false
 
     @Volatile
-    private var activeResolvedDisplayName: String = "Verified User"
+    private var activeResolvedDisplayName: String = "User"
 
     private val _syncStatus = MutableStateFlow<CloudSyncStatus>(
         CloudSyncStatus.LocalOnly("Sign in to enable live Cloud Sync")
@@ -134,20 +134,32 @@ class CloudSyncManager(
     }
 
     /**
-     * Checks whether the signed-in UID has an authoritative entry in `/admins/{uid}`.
+     * Verifies Admin status strictly against the Firebase backend (Firestore Security Rules).
+     * Never trusts client-side email lists or local flags:
+     * 1. Reads `/admins/{uid}` directly (`role == "ADMIN"`).
+     * 2. If absent, checks whether the authenticated token passes backend `isAdmin()` via a
+     *    limit-1 read of `/admins` (permitted ONLY for authorized Admins; rejected for all users).
      */
     suspend fun checkIsCloudAdmin(uid: String): Boolean = withContext(Dispatchers.IO) {
         val db = firestore ?: return@withContext false
         if (uid.isBlank()) return@withContext false
-        val path = "$COLLECTION_ADMINS/$uid"
         try {
             val doc = db.collection(COLLECTION_ADMINS).document(uid).get().await()
-            doc.exists() && doc.getString("role") == "ADMIN"
+            if (doc.exists() && doc.getString("role") == "ADMIN") {
+                return@withContext true
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            // Non-admin users may receive PERMISSION_DENIED on admins/{uid} if absent; log only unexpected issues
-            Log.d(TAG, "Admin doc check returned non-admin status for current session")
+        } catch (_: Exception) {
+            // Fall through to backend rule check
+        }
+        return@withContext try {
+            db.collection(COLLECTION_ADMINS).limit(1).get().await()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Log.d(TAG, "Backend admin authorization check returned standard user status")
             false
         }
     }
@@ -162,14 +174,14 @@ class CloudSyncManager(
      */
     suspend fun onUserAuthenticated(firebaseUser: FirebaseUser, isAdmin: Boolean): String {
         val uid = firebaseUser.uid
-        if (uid.isBlank()) return if (isAdmin) "Administrator" else "Verified User"
+        if (uid.isBlank()) return if (isAdmin) "Administrator" else "User"
         activeUid = uid
         activeIsAdmin = isAdmin
         _permissionsLoaded.value = false
 
         val db = firestore
         val authDisplayName = firebaseUser.displayName?.trim()?.takeIf { it.isNotBlank() }
-        val fallbackName = if (isAdmin) "Administrator" else "Verified User"
+        val fallbackName = if (isAdmin) "Administrator" else "User"
 
         if (db == null) {
             val resolved = authDisplayName ?: fallbackName
@@ -238,7 +250,7 @@ class CloudSyncManager(
         }
         if (existingPermName != null) return existingPermName.take(80)
 
-        return if (isAdmin) "Administrator" else "Verified User"
+        return if (isAdmin) "Administrator" else "User"
     }
 
     private suspend fun upsertSignedInUserProfile(
@@ -251,7 +263,7 @@ class CloudSyncManager(
         val docRef = db.collection(COLLECTION_USERS).document(uid)
         val docPath = "$COLLECTION_USERS/$uid"
         val cleanName = resolvedDisplayName.trim().ifBlank {
-            if (isAdmin) "Administrator" else "Verified User"
+            if (isAdmin) "Administrator" else "User"
         }.take(80)
         val cleanEmail = (firebaseUser.email ?: "").trim().take(120)
 
@@ -921,7 +933,7 @@ class CloudSyncManager(
 
             UserPermissionProfile(
                 uid = uid,
-                displayName = displayName.ifBlank { if (role == "ADMIN") "Administrator" else "Verified User" },
+                displayName = displayName.ifBlank { if (role == "ADMIN") "Administrator" else "User" },
                 email = email,
                 phoneNumber = phone,
                 role = role,
@@ -986,7 +998,7 @@ class CloudSyncManager(
         actorUid: String
     ): Map<String, Any> = buildMap {
         put("uid", profile.uid)
-        put("displayName", profile.displayName.trim().ifBlank { "Verified User" }.take(80))
+        put("displayName", profile.displayName.trim().ifBlank { "User" }.take(80))
         if (profile.email.isNotBlank()) put("email", profile.email.trim().take(120))
         if (profile.phoneNumber.isNotBlank()) put("phoneNumber", profile.phoneNumber.trim().take(30))
         put("role", if (profile.role == "ADMIN") "ADMIN" else "USER")
@@ -1027,7 +1039,7 @@ class CloudSyncManager(
                 val exists = docRef.get().await().exists()
                 if (exists) {
                     val updateMap = buildMap<String, Any> {
-                        put("displayName", profile.displayName.trim().ifBlank { "Verified User" }.take(80))
+                        put("displayName", profile.displayName.trim().ifBlank { "User" }.take(80))
                         put("role", if (profile.role == "ADMIN") "ADMIN" else "USER")
                         put("accountStatus", if (profile.accountStatus == "DISABLED") "DISABLED" else "ACTIVE")
                         put("modules", buildModulesPayloadMap(profile))
@@ -1087,7 +1099,7 @@ class CloudSyncManager(
         allPermissionsListenerRegistration = null
         activeUid = null
         activeIsAdmin = false
-        activeResolvedDisplayName = "Verified User"
+        activeResolvedDisplayName = "User"
         _currentPermissionProfile.value = null
         _permissionsLoaded.value = false
         _allUserPermissions.value = emptyList()

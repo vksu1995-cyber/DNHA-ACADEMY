@@ -29,6 +29,7 @@ import com.example.data.repository.VehicleRepository
 import com.example.firebase.GoogleAuthManager
 import com.example.firebase.configureAppCheck
 import com.example.ui.screens.AdminDashboardScreen
+import com.example.ui.screens.EmailVerificationPendingScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.NormalUserDashboardScreen
 import com.example.ui.screens.WelcomeScreen
@@ -115,7 +116,12 @@ class MainActivity : ComponentActivity() {
                 val listener = FirebaseAuth.AuthStateListener { auth ->
                     val firebaseUser = auth.currentUser
                     val state = authViewModel.uiState.value
-                    if (firebaseUser != null && !state.isLoading && state.firebaseUid != firebaseUser.uid) {
+                    if (
+                        firebaseUser != null &&
+                        !state.isLoading &&
+                        !state.isPendingEmailVerification &&
+                        state.firebaseUid != firebaseUser.uid
+                    ) {
                         authViewModel.onGoogleUserAuthenticated(firebaseUser)
                     }
                 }
@@ -174,7 +180,22 @@ class MainActivity : ComponentActivity() {
                             )
                         } else {
                             val activeUser = authState.currentUser
-                            if (activeUser == null) {
+                            if (authState.isPendingEmailVerification) {
+                                EmailVerificationPendingScreen(
+                                    email = authState.pendingVerificationEmail,
+                                    isLoading = authState.isLoading,
+                                    resendSecondsRemaining = authState.verificationResendSecondsRemaining,
+                                    infoMessage = authState.infoMessage,
+                                    errorMessage = authState.errorMessage,
+                                    onResendClick = { authViewModel.resendVerificationEmail() },
+                                    onCheckVerifiedClick = {
+                                        authViewModel.checkEmailVerificationStatus { loggedInUser ->
+                                            authViewModel.observeUserPermissions(loggedInUser.userId)
+                                        }
+                                    },
+                                    onBackToSignIn = { authViewModel.cancelPendingVerification() }
+                                )
+                            } else if (activeUser == null) {
                                 LoginScreen(
                                     authViewModel = authViewModel,
                                     onLoginSuccess = { loggedInUser ->

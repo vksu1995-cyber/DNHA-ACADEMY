@@ -10,10 +10,12 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.AuthResult
 import com.example.firebase.FirebaseAuthHelper
 import com.example.firebase.GoogleAuthManager
+import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,16 +37,29 @@ data class AuthUiState(
     val isOtpSent: Boolean = false,
     val phoneVerificationId: String? = null,
     val pendingPhoneNumber: String = "",
-    val otpSecondsRemaining: Int = 0
+    val otpSecondsRemaining: Int = 0,
+    val isPendingEmailVerification: Boolean = false,
+    val pendingVerificationEmail: String = "",
+    val pendingVerificationName: String = "",
+    val verificationResendSecondsRemaining: Int = 0
 )
 
 class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
+
+    companion object {
+        const val VERIFICATION_EMAIL_SENT_MESSAGE =
+            "Verification email sent successfully. Please open your email inbox and click the activation link to activate your DNHA ACADEMY account."
+        const val EMAIL_NOT_VERIFIED_MESSAGE =
+            "Your email address is not verified yet. Please open your inbox and click the verification link."
+    }
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
     private var permissionObserverJob: Job? = null
     private var otpCountdownJob: Job? = null
+    private var verificationResendJob: Job? = null
+    private var pendingVerificationRequireAdmin: Boolean = false
     private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
 
     init {
@@ -63,14 +78,17 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
     private fun resolveSession(
         firebaseUser: FirebaseUser,
         successNotice: String? = null,
+        requireAdmin: Boolean = false,
         onSuccess: (UserAccount) -> Unit = {}
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = successNotice) }
             try {
-                when (val result = authRepository.resolveFirebaseSession(firebaseUser)) {
+                when (val result = authRepository.resolveFirebaseSession(firebaseUser, requireAdmin = requireAdmin)) {
                     is AuthResult.Success -> {
                         otpCountdownJob?.cancel()
+                        verificationResendJob?.cancel()
+                        pendingVerificationRequireAdmin = false
                         val initialLoaded = authRepository.permissionsLoadedFlow.value
                         _uiState.update {
                             it.copy(
@@ -84,11 +102,33 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
                                 infoMessage = successNotice,
                                 isOtpSent = false,
                                 phoneVerificationId = null,
-                                otpSecondsRemaining = 0
+                                otpSecondsRemaining = 0,
+                                isPendingEmailVerification = false,
+                                pendingVerificationEmail = "",
+                                pendingVerificationName = "",
+                                verificationResendSecondsRemaining = 0
                             )
                         }
                         observeUserPermissions(firebaseUser.uid)
                         onSuccess(result.user)
+                    }
+                    is AuthResult.EmailVerificationRequired -> {
+                        pendingVerificationRequireAdmin = requireAdmin
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                currentUser = null,
+                                firebaseUid = null,
+                                firebaseEmail = result.email,
+                                isCloudAuthenticated = false,
+                                permissionsLoaded = false,
+                                isPendingEmailVerification = true,
+                                pendingVerificationEmail = result.email,
+                                pendingVerificationName = result.displayName,
+                                infoMessage = null,
+                                errorMessage = EMAIL_NOT_VERIFIED_MESSAGE
+                            )
+                        }
                     }
                     is AuthResult.Error -> {
                         _uiState.update {
@@ -122,19 +162,73 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
             val authResult = FirebaseAuthHelper.signInWithEmail(email, password)
             authResult.fold(
                 onSuccess = { user ->
-                    val notice = if (
-                        GoogleAuthManager.isBootstrappedAdminEmail(user.email) &&
-                        !user.isEmailVerified
-                    ) {
-                        "Verify your email link to enable Admin access."
-                    } else null
-                    resolveSession(user, successNotice = notice, onSuccess = onSuccess)
+                    val checkResult = FirebaseAuthHelper.reloadAndCheckEmailVerified(user)
+                    checkResult.fold(
+                        onSuccess = { (refreshedUser, isVerified) ->
+                            if (!isVerified) {
+                                authRepository.stopCloudSync()
+                                pendingVerificationRequireAdmin = false
+                                _uiState.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        currentUser = null,
+                                        firebaseUid = null,
+                                        firebaseEmail = refreshedUser.email ?: email.trim(),
+                                        isCloudAuthenticated = false,
+                                        isPendingEmailVerification = true,
+                                        pendingVerificationEmail = refreshedUser.email ?: email.trim(),
+                                        pendingVerificationName = refreshedUser.displayName.orEmpty(),
+                                        infoMessage = null,
+                                        errorMessage = EMAIL_NOT_VERIFIED_MESSAGE
+                                    )
+                                }
+                            } else {
+                                resolveSession(refreshedUser, onSuccess = onSuccess)
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = err.message ?: "Unable to verify email status. Please try again."
+                                )
+                            }
+                        }
+                    )
                 },
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             errorMessage = error.message ?: "Email sign-in failed."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Authenticates via Firebase Email/Password and strictly enforces email verification
+     * and backend Admin verification. Non-admin accounts are signed out immediately.
+     */
+    fun signInAsAdmin(
+        email: String,
+        password: String,
+        onSuccess: (UserAccount) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val authResult = FirebaseAuthHelper.signInWithEmail(email, password)
+            authResult.fold(
+                onSuccess = { user ->
+                    resolveSession(user, requireAdmin = true, onSuccess = onSuccess)
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "Admin sign-in failed."
                         )
                     }
                 }
@@ -152,13 +246,31 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val result = FirebaseAuthHelper.registerWithEmail(displayName, email, password)
             result.fold(
-                onSuccess = { (user, verificationSent) ->
-                    val notice = if (verificationSent) {
-                        "Account created! Verification link sent to ${user.email ?: "your email"}."
-                    } else {
-                        "Account created successfully."
+                onSuccess = { outcome ->
+                    authRepository.stopCloudSync()
+                    pendingVerificationRequireAdmin = false
+                    val registeredEmail = outcome.user.email ?: email.trim()
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            currentUser = null,
+                            firebaseUid = null,
+                            firebaseEmail = registeredEmail,
+                            isCloudAuthenticated = false,
+                            permissionsLoaded = false,
+                            isPendingEmailVerification = true,
+                            pendingVerificationEmail = registeredEmail,
+                            pendingVerificationName = displayName.trim(),
+                            infoMessage = if (outcome.verificationEmailSent) VERIFICATION_EMAIL_SENT_MESSAGE else null,
+                            errorMessage = if (!outcome.verificationEmailSent) {
+                                outcome.verificationError
+                                    ?: "Account created, but verification email could not be sent. Tap Resend Verification Email."
+                            } else null
+                        )
                     }
-                    resolveSession(user, successNotice = notice, onSuccess = onSuccess)
+                    if (outcome.verificationEmailSent) {
+                        startVerificationResendCountdown(60)
+                    }
                 },
                 onFailure = { error ->
                     _uiState.update {
@@ -169,6 +281,103 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
                     }
                 }
             )
+        }
+    }
+
+    fun resendVerificationEmail() {
+        if (_uiState.value.verificationResendSecondsRemaining > 0) return
+        val currentUser = try {
+            Firebase.auth.currentUser
+        } catch (_: Exception) {
+            null
+        }
+        if (currentUser == null) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Your session expired. Please go back and sign in again to resend the link.",
+                    infoMessage = null
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val result = FirebaseAuthHelper.sendEmailVerification(currentUser)
+            result.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            infoMessage = VERIFICATION_EMAIL_SENT_MESSAGE,
+                            errorMessage = null
+                        )
+                    }
+                    startVerificationResendCountdown(60)
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            infoMessage = null,
+                            errorMessage = error.message ?: "Could not resend verification email. Please try again."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun checkEmailVerificationStatus(onSuccess: (UserAccount) -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val result = FirebaseAuthHelper.reloadAndCheckEmailVerified()
+            result.fold(
+                onSuccess = { (refreshedUser, isVerified) ->
+                    if (isVerified) {
+                        val requireAdmin = pendingVerificationRequireAdmin
+                        resolveSession(refreshedUser, requireAdmin = requireAdmin, onSuccess = onSuccess)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isPendingEmailVerification = true,
+                                infoMessage = null,
+                                errorMessage = EMAIL_NOT_VERIFIED_MESSAGE
+                            )
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "Could not verify email status. Please try again."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelPendingVerification() {
+        verificationResendJob?.cancel()
+        verificationResendJob = null
+        pendingVerificationRequireAdmin = false
+        authRepository.stopCloudSync()
+        try {
+            Firebase.auth.signOut()
+        } catch (_: Exception) {
+        }
+        _uiState.value = AuthUiState()
+    }
+
+    private fun startVerificationResendCountdown(seconds: Int) {
+        verificationResendJob?.cancel()
+        verificationResendJob = viewModelScope.launch {
+            for (remaining in seconds downTo 0) {
+                _uiState.update { it.copy(verificationResendSecondsRemaining = remaining) }
+                if (remaining > 0) delay(1000L)
+            }
         }
     }
 
@@ -212,7 +421,7 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
         val e164 = FirebaseAuthHelper.normalizePhoneToE164(rawPhoneNumber)
         if (e164 == null) {
             _uiState.update {
-                it.copy(errorMessage = "Enter a valid mobile number (e.g. 9876543210 or +919876543210).")
+                it.copy(errorMessage = "Enter a valid mobile number with country code.")
             }
             return
         }
@@ -349,6 +558,9 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
         permissionObserverJob = null
         otpCountdownJob?.cancel()
         otpCountdownJob = null
+        verificationResendJob?.cancel()
+        verificationResendJob = null
+        pendingVerificationRequireAdmin = false
         resendToken = null
         if (credentialManager != null) {
             GoogleAuthManager.signOut(

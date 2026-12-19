@@ -19,24 +19,52 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
+data class EmailRegistrationOutcome(
+    val user: FirebaseUser,
+    val verificationEmailSent: Boolean,
+    val verificationError: String? = null
+)
+
 /**
- * Handles Email/Password and Phone OTP authentication flows via Firebase Authentication.
- * All validation errors and Firebase error codes are translated into clean user-facing messages.
+ * Handles Email/Password registration, mandatory Firebase Email Verification, reload checks,
+ * password resets, and Phone OTP helpers.
+ * All Firebase errors are mapped into clean user-facing messages with zero false success states.
  */
 object FirebaseAuthHelper {
 
     private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
+    fun isValidFullName(name: String): Boolean {
+        val clean = name.trim()
+        return clean.length in 2..80
+    }
+
     fun isValidEmail(email: String): Boolean {
         val clean = email.trim()
-        return clean.isNotEmpty() && clean.length <= 120 && EMAIL_REGEX.matches(clean)
+        return clean.isNotEmpty() &&
+            clean.length <= 120 &&
+            !clean.contains(" ") &&
+            EMAIL_REGEX.matches(clean)
+    }
+
+    /**
+     * Validates password strength for NEW account registration only.
+     * Existing users signing in are never blocked by this client check.
+     */
+    fun validatePasswordStrength(password: String): String? {
+        if (password.length < 8) {
+            return "Password must be at least 8 characters long."
+        }
+        val hasLetter = password.any { it.isLetter() }
+        val hasDigit = password.any { it.isDigit() }
+        if (!hasLetter || !hasDigit) {
+            return "Password must include at least one letter and one number."
+        }
+        return null
     }
 
     /**
      * Normalizes user-entered phone numbers to E.164 format.
-     * - 10-digit numbers default to India (+91).
-     * - Leading "0" + 10 digits strips the 0 and prefixes +91.
-     * - Explicit "+<countrycode><number>" values are cleaned and preserved.
      */
     fun normalizePhoneToE164(raw: String): String? {
         val trimmed = raw.trim()
@@ -74,21 +102,26 @@ object FirebaseAuthHelper {
         }
     }
 
+    /**
+     * Creates a new Firebase Auth account and immediately sends an official Firebase verification
+     * email. Does NOT treat account creation as activation.
+     */
     suspend fun registerWithEmail(
         displayName: String,
         email: String,
         password: String
-    ): Result<Pair<FirebaseUser, Boolean>> {
+    ): Result<EmailRegistrationOutcome> {
         val cleanName = displayName.trim().take(80)
         val cleanEmail = email.trim()
-        if (cleanName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter your full name."))
+        if (!isValidFullName(cleanName)) {
+            return Result.failure(IllegalArgumentException("Please enter your full name (at least 2 characters)."))
         }
         if (!isValidEmail(cleanEmail)) {
             return Result.failure(IllegalArgumentException("Please enter a valid email address."))
         }
-        if (password.length < 6) {
-            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+        val passwordError = validatePasswordStrength(password)
+        if (passwordError != null) {
+            return Result.failure(IllegalArgumentException(passwordError))
         }
         return try {
             val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
@@ -100,15 +133,48 @@ object FirebaseAuthHelper {
                     .build()
                 user.updateProfile(profileUpdate).await()
             } catch (_: Exception) {
-                // Profile name update failure should not block account creation
+                // Display name update failure must not block verification email delivery
             }
-            var verificationEmailSent = false
+
+            var verificationSent = false
+            var verificationError: String? = null
             try {
                 user.sendEmailVerification().await()
-                verificationEmailSent = true
-            } catch (_: Exception) {
+                verificationSent = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                verificationError = mapAuthErrorMessage(e)
             }
-            Result.success(user to verificationEmailSent)
+            Result.success(
+                EmailRegistrationOutcome(
+                    user = user,
+                    verificationEmailSent = verificationSent,
+                    verificationError = verificationError
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(Exception(mapAuthErrorMessage(e)))
+        }
+    }
+
+    /**
+     * Forces a fresh server reload of the Firebase Auth user so `isEmailVerified`
+     * reflects the real activation status from Firebase (never stale cached state).
+     */
+    suspend fun reloadAndCheckEmailVerified(user: FirebaseUser? = null): Result<Pair<FirebaseUser, Boolean>> {
+        val target = user ?: try {
+            Firebase.auth.currentUser
+        } catch (_: Exception) {
+            null
+        } ?: return Result.failure(IllegalStateException("No signed-in session found. Please sign in again."))
+
+        return try {
+            target.reload().await()
+            val refreshed = Firebase.auth.currentUser ?: target
+            Result.success(refreshed to refreshed.isEmailVerified)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -190,7 +256,7 @@ object FirebaseAuthHelper {
     fun mapAuthErrorMessage(exception: Throwable): String {
         return when (exception) {
             is FirebaseAuthWeakPasswordException ->
-                "Password is too weak. Use at least 6 characters."
+                "Password is too weak. Use at least 8 characters with letters and numbers."
             is FirebaseAuthUserCollisionException ->
                 "An account with this email already exists. Please sign in instead."
             is FirebaseAuthInvalidUserException ->
@@ -198,14 +264,14 @@ object FirebaseAuthHelper {
             is FirebaseAuthInvalidCredentialsException -> {
                 when (exception.errorCode) {
                     "ERROR_INVALID_VERIFICATION_CODE" -> "Invalid OTP code. Please check and try again."
-                    "ERROR_SESSION_EXPIRED" -> "OTP expired. Please request a new OTP."
+                    "ERROR_SESSION_EXPIRED" -> "Verification link or session expired. Please request a new link."
                     "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
-                    "ERROR_INVALID_PHONE_NUMBER" -> "Please enter a valid phone number (e.g. +919876543210)."
+                    "ERROR_INVALID_PHONE_NUMBER" -> "Please enter a valid mobile number with country code."
                     else -> "Invalid email or password. Please check your credentials."
                 }
             }
             is FirebaseTooManyRequestsException ->
-                "Too many attempts. Please wait a few minutes and try again."
+                "Too many verification requests. Please wait a few minutes and try again."
             is FirebaseNetworkException ->
                 "Network error. Please check your internet connection."
             is FirebaseAuthException -> {
@@ -222,39 +288,25 @@ object FirebaseAuthHelper {
                     "ERROR_OPERATION_NOT_ALLOWED" -> {
                         when {
                             rawMsg.contains("region", ignoreCase = true) ->
-                                "India (+91) SMS region is blocked$projectSuffix. Firebase Console → Authentication → Settings → SMS region policy → Allow 'India (+91)'."
-                            rawMsg.contains("billing", ignoreCase = true) ||
-                                rawMsg.contains("quota", ignoreCase = true) ->
-                                "Real SMS OTP requires the Firebase Blaze (pay-as-you-go) plan$projectSuffix. Upgrade in Firebase Console or add test phone numbers."
+                                "SMS region is blocked$projectSuffix. Check Firebase Console → Authentication → Settings."
                             rawMsg.contains("disabled", ignoreCase = true) ->
-                                "This sign-in method is disabled$projectSuffix. Enable it in Firebase Console → Authentication → Sign-in method, or use Google Sign-In."
+                                "This sign-in method is disabled$projectSuffix. Enable it in Firebase Console → Authentication → Sign-in method."
                             rawMsg.isNotBlank() ->
-                                "Firebase blocked this sign-in$projectSuffix: ${rawMsg.take(180)}"
+                                "Firebase blocked this request$projectSuffix: ${rawMsg.take(180)}"
                             else ->
-                                "Phone/Email sign-in blocked$projectSuffix. Check Authentication → Settings → SMS region policy (allow India +91) and Firebase Blaze billing."
+                                "This operation is not enabled in Firebase Authentication$projectSuffix."
                         }
                     }
+                    "ERROR_INVALID_ACTION_CODE", "ERROR_EXPIRED_ACTION_CODE" ->
+                        "Verification link is invalid or expired. Please tap Resend Verification Email."
+                    "ERROR_USER_TOKEN_EXPIRED" ->
+                        "Your session expired. Please go back and sign in again."
                     "ERROR_USER_DISABLED" ->
                         "This account has been disabled by the administrator."
-                    "ERROR_QUOTA_EXCEEDED" ->
-                        "SMS verification quota exceeded$projectSuffix. Upgrade to Blaze plan or use a test phone number."
                     "ERROR_APP_NOT_AUTHORIZED" ->
                         "This app signing key is not authorized$projectSuffix. Add SHA-1 & SHA-256 in Firebase Console."
-                    "ERROR_CAPTCHA_CHECK_FAILED", "ERROR_MISSING_CLIENT_IDENTIFIER" ->
-                        "Security verification failed$projectSuffix. Ensure SHA-256 and Play Integrity/reCAPTCHA are configured in Firebase."
-                    "ERROR_INVALID_VERIFICATION_CODE" ->
-                        "Invalid OTP code. Please try again."
-                    "ERROR_SESSION_EXPIRED" ->
-                        "OTP session expired. Please request a new code."
-                    "ERROR_INTERNAL_ERROR" -> {
-                        if (rawMsg.contains("billing", ignoreCase = true)) {
-                            "Real SMS OTP requires the Firebase Blaze plan$projectSuffix. Upgrade in Firebase Console or add test numbers."
-                        } else if (rawMsg.contains("region", ignoreCase = true)) {
-                            "India (+91) SMS region is blocked$projectSuffix. Enable it under Authentication → Settings → SMS region policy."
-                        } else {
-                            "Firebase error$projectSuffix: ${rawMsg.ifBlank { "Please try again." }.take(180)}"
-                        }
-                    }
+                    "ERROR_INTERNAL_ERROR" ->
+                        "Firebase error$projectSuffix: ${rawMsg.ifBlank { "Please try again." }.take(180)}"
                     else -> {
                         val detail = if (rawMsg.isNotBlank()) " — ${rawMsg.take(140)}" else ""
                         "Authentication failed (${exception.errorCode})$projectSuffix$detail"

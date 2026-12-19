@@ -25,12 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,17 +69,16 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.data.model.UserAccount
 import com.example.firebase.GoogleAuthManager
-import com.example.firebase.GoogleAuthManager.findActivity
+import com.example.ui.components.AdminAuthForm
 import com.example.ui.components.EmailAuthForm
 import com.example.ui.components.HelpGuideDialog
-import com.example.ui.components.PhoneAuthForm
 import com.example.ui.theme.LocalAppThemeExtras
 import com.example.ui.viewmodel.AuthViewModel
 
 private enum class AuthMethodTab(val label: String, val icon: ImageVector, val testTag: String) {
     GOOGLE("Google", Icons.Default.VerifiedUser, "auth_tab_google"),
     EMAIL("Email", Icons.Default.Email, "auth_tab_email"),
-    PHONE("Phone", Icons.Default.Phone, "auth_tab_phone")
+    ADMIN("Admin", Icons.Default.AdminPanelSettings, "auth_tab_admin")
 }
 
 @Composable
@@ -102,7 +101,7 @@ fun LoginScreen(
     if (showHelpDialog) {
         HelpGuideDialog(
             onDismissRequest = { showHelpDialog = false },
-            cloudSyncStateDescription = "Protected by Google, Email/Password & Phone OTP Sign-In"
+            cloudSyncStateDescription = "Protected by Google, Email & Admin Sign-In"
         )
     }
 
@@ -226,7 +225,7 @@ fun LoginScreen(
                 }
             }
 
-            // Authenticated-Only Sign-In Card (Google, Email/Password, Phone OTP)
+            // Authenticated-Only Sign-In Card (Google, Email Login, Admin Login)
             Card(
                 modifier = Modifier
                     .widthIn(max = 540.dp)
@@ -259,7 +258,7 @@ fun LoginScreen(
                     )
 
                     Text(
-                        text = "Sign in is required to access DNHA ACADEMY. Choose Google, Email/Password, or Phone OTP.",
+                        text = "Sign in is required to access DNHA ACADEMY. Choose Google Login, Email Login, or Admin Login.",
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = if (isNarrow) 11.5.sp else 12.5.sp
                         ),
@@ -268,7 +267,7 @@ fun LoginScreen(
                         modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
                     )
 
-                    // 3-Provider Selector (Google / Email / Phone)
+                    // 3-Option Selector (Google / Email / Admin)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -479,25 +478,14 @@ fun LoginScreen(
                                 )
                             }
 
-                            AuthMethodTab.PHONE -> {
-                                PhoneAuthForm(
+                            AuthMethodTab.ADMIN -> {
+                                AdminAuthForm(
                                     isLoading = busy,
-                                    isOtpSent = uiState.isOtpSent,
-                                    pendingPhoneNumber = uiState.pendingPhoneNumber,
-                                    otpSecondsRemaining = uiState.otpSecondsRemaining,
-                                    onSendOtp = { phone, isResend ->
-                                        authViewModel.sendPhoneOtp(
-                                            activity = context.findActivity(),
-                                            rawPhoneNumber = phone,
-                                            isResend = isResend,
-                                            onSuccess = onLoginSuccess
-                                        )
+                                    onAdminSignIn = { email, password ->
+                                        authViewModel.signInAsAdmin(email, password, onLoginSuccess)
                                     },
-                                    onVerifyOtp = { otp ->
-                                        authViewModel.verifyPhoneOtp(otp, onLoginSuccess)
-                                    },
-                                    onChangePhoneNumber = {
-                                        authViewModel.resetPhoneVerification()
+                                    onForgotPassword = { email ->
+                                        authViewModel.sendPasswordReset(email)
                                     }
                                 )
                             }

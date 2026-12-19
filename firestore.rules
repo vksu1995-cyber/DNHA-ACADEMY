@@ -23,8 +23,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -32,8 +36,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn() &&
-        request.auth.token.email_verified == true &&
+      return isVerifiedUser() &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() in ['vksu1995@gmail.com', 'vshobha784@gmail.com'];
     }
@@ -41,7 +44,7 @@ service cloud.firestore {
     function isAdmin() {
       return isBootstrappedAdmin() ||
         (
-          isSignedIn() &&
+          isVerifiedUser() &&
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'ADMIN'
         );
@@ -180,10 +183,10 @@ service cloud.firestore {
     // /users/{userId}: PII-isolated per-user profile documents
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isSignedIn() &&
+      allow create: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         isOwner(userId) &&
@@ -192,7 +195,7 @@ service cloud.firestore {
         incoming().keys().hasOnly(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
         (incoming().role == 'USER' || isAdmin());
 
-      allow update: if isSignedIn() &&
+      allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
@@ -210,19 +213,19 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     // -------------------------------------------------------------------------
     // /userPermissions/{userId}: Per-UID module access control (Default-Deny)
     // -------------------------------------------------------------------------
     match /userPermissions/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
       // Users may ONLY initialize their own strictly default-denied USER doc
       // (Vehicle Search enabled; ALL restricted modules & PII columns false).
-      allow create: if isSignedIn() &&
+      allow create: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidUserPermission(incoming()) &&
         incoming().uid == userId &&
@@ -264,7 +267,7 @@ service cloud.firestore {
     // /admins/{adminUid}: Delegated verified Cloud Administrators
     // -------------------------------------------------------------------------
     match /admins/{adminUid} {
-      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
       allow list: if isAdmin();
 
       allow create: if isAdmin() &&
@@ -286,7 +289,7 @@ service cloud.firestore {
     // /access_profiles/{profileId}: UI visibility settings (no secrets)
     // -------------------------------------------------------------------------
     match /access_profiles/{profileId} {
-      allow get: if isSignedIn() && isValidId(profileId);
+      allow get: if isVerifiedUser() && isValidId(profileId);
       allow list: if isAdmin();
 
       allow create: if isAdmin() &&
@@ -372,8 +375,8 @@ service cloud.firestore {
     // /vehicle_directory/{vehicleId}: Sanitized non-PII vehicle index
     // -------------------------------------------------------------------------
     match /vehicle_directory/{vehicleId} {
-      allow get: if isSignedIn() && isValidId(vehicleId) && (isAdmin() || existing().tenantId == 'dnha_academy');
-      allow list: if isSignedIn() && (existing().tenantId == 'dnha_academy' || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(vehicleId) && (isAdmin() || existing().tenantId == 'dnha_academy');
+      allow list: if isVerifiedUser() && (existing().tenantId == 'dnha_academy' || isBootstrappedAdmin());
 
       allow create: if isAdmin() &&
         isValidId(vehicleId) &&

@@ -80,7 +80,7 @@ data class UserPermissionProfile(
      */
     fun toUserAccountProjection(): UserAccount {
         val resolvedName = displayName.trim().ifBlank {
-            if (isAdmin) "Administrator" else "Verified User"
+            if (isAdmin) "Administrator" else "User"
         }
         return UserAccount(
             userId = uid,
@@ -110,7 +110,7 @@ data class UserPermissionProfile(
             isAdmin: Boolean = false
         ): UserPermissionProfile {
             val cleanName = displayName.trim().ifBlank {
-                if (isAdmin) "Administrator" else "Verified User"
+                if (isAdmin) "Administrator" else "User"
             }
             return UserPermissionProfile(
                 uid = uid,

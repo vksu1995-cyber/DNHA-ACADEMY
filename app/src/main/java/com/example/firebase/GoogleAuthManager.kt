@@ -28,25 +28,6 @@ import kotlinx.coroutines.withContext
 object GoogleAuthManager {
     private const val TAG = "Auth"
 
-    /**
-     * Authoritative admin emails bootstrapped for DNHA ACADEMY Cloud Console / Admin operations.
-     */
-    const val BOOTSTRAPPED_ADMIN_EMAIL = "vksu1995@gmail.com"
-    val BOOTSTRAPPED_ADMIN_EMAILS = setOf(
-        "vksu1995@gmail.com",
-        "vshobha784@gmail.com"
-    )
-
-    fun isBootstrappedAdminEmail(email: String?): Boolean {
-        val clean = email?.trim()?.lowercase() ?: return false
-        return clean in BOOTSTRAPPED_ADMIN_EMAILS
-    }
-
-    fun isVerifiedBootstrappedAdmin(user: FirebaseUser?): Boolean {
-        if (user == null) return false
-        return user.isEmailVerified && isBootstrappedAdminEmail(user.email)
-    }
-
     tailrec fun Context?.findActivity(): Activity? = when (this) {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()

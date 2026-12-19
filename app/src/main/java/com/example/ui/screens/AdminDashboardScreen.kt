@@ -332,7 +332,7 @@ fun AdminDashboardScreen(
                     Pair("Upload Data", Icons.Default.CloudUpload),
                     Pair("Bus Route", Icons.Default.DirectionsBus),
                     Pair("Help Desk", Icons.Default.ContactPhone),
-                    Pair("Permissions", Icons.Default.ManageAccounts),
+                    Pair("User Access", Icons.Default.ManageAccounts),
                     Pair("AI Assistant", Icons.Default.SmartToy),
                     Pair("Team Members", Icons.Default.Group),
                     Pair("Database", Icons.Default.Storage)

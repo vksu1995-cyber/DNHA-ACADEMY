@@ -214,18 +214,14 @@ class ExampleUnitTest {
         assertEquals("+919876543210", com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("+91 98765-43210"))
         assertEquals("+14155552671", com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("+14155552671"))
         assertEquals(null, com.example.firebase.FirebaseAuthHelper.normalizePhoneToE164("12345"))
-
-        assertTrue(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("vksu1995@gmail.com"))
-        assertTrue(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("VSHOBHA784@GMAIL.COM"))
-        assertFalse(com.example.firebase.GoogleAuthManager.isBootstrappedAdminEmail("random@gmail.com"))
     }
 
     @Test
     fun testUserPermissionProfileDefaultsAndProjection() {
         val defaultUser = com.example.data.model.UserPermissionProfile.defaultForUser(
-            uid = "uid_vikas_01",
-            displayName = "Vikas Kumar",
-            email = "vikas@example.com",
+            uid = "uid_user_a",
+            displayName = "Aarav Sharma",
+            email = "aarav@example.com",
             isAdmin = false
         )
         assertEquals("USER", defaultUser.role)
@@ -238,22 +234,54 @@ class ExampleUnitTest {
         assertFalse(defaultUser.hasAnyDetailColumn)
 
         val projection = defaultUser.toUserAccountProjection()
-        assertEquals("uid_vikas_01", projection.userId)
-        assertEquals("Vikas Kumar", projection.displayName)
+        assertEquals("uid_user_a", projection.userId)
+        assertEquals("Aarav Sharma", projection.displayName)
         assertFalse("Display name must never be hardcoded Denso", projection.displayName.equals("Denso", ignoreCase = true))
         assertFalse(projection.showBusRoute)
         assertFalse(projection.showTransportHelpDesk)
         assertFalse(projection.showAiAssistant)
         assertFalse(projection.showAllTeamMembers)
 
-        val granted = defaultUser.copy(
+        // Blank displayName falls back cleanly to neutral "User"
+        val unnamed = com.example.data.model.UserPermissionProfile.defaultForUser(
+            uid = "uid_user_b",
+            displayName = "",
+            isAdmin = false
+        )
+        assertEquals("User", unnamed.toUserAccountProjection().displayName)
+
+        // Granting Bus Routes to User A leaves User B strictly default-denied
+        val grantedA = defaultUser.copy(
             modules = defaultUser.modules.copy(
                 busRoutes = com.example.data.model.ModuleAccess(view = true, search = true)
             )
         )
-        assertTrue(granted.canViewBusRoutes)
-        assertFalse(granted.canViewHelpDesk)
-        assertTrue(granted.toUserAccountProjection().showBusRoute)
+        assertTrue(grantedA.canViewBusRoutes)
+        assertFalse(grantedA.canViewHelpDesk)
+        assertFalse(unnamed.canViewBusRoutes)
+        assertTrue(grantedA.toUserAccountProjection().showBusRoute)
+    }
+
+    @Test
+    fun testRegistrationValidationHelpers() {
+        // Full Name validation
+        assertTrue(com.example.firebase.FirebaseAuthHelper.isValidFullName("Vikas Kumar"))
+        assertTrue(com.example.firebase.FirebaseAuthHelper.isValidFullName("  Al  "))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidFullName(""))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidFullName("A"))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidFullName("X".repeat(81)))
+
+        // Strict email format validation (reject spaces & malformed emails)
+        assertTrue(com.example.firebase.FirebaseAuthHelper.isValidEmail("valid.user+tag@company.co.in"))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidEmail("bad email@example.com"))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidEmail("missingdomain@"))
+        assertFalse(com.example.firebase.FirebaseAuthHelper.isValidEmail("@example.com"))
+
+        // Registration password strength validation
+        assertEquals(null, com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("Secure123"))
+        assertTrue(com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("short1") != null)
+        assertTrue(com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("onlyletters") != null)
+        assertTrue(com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("12345678") != null)
     }
 }
 

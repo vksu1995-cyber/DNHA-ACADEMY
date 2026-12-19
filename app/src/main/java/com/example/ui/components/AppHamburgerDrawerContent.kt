@@ -261,7 +261,7 @@ fun AppHamburgerDrawerContent(
                         !it.equals("Denso", ignoreCase = true) &&
                         !it.equals("Denso User", ignoreCase = true)
                 }
-                ?: if (isAdmin) "Administrator" else "Verified User"
+                ?: if (isAdmin) "Administrator" else "User"
 
             Column(
                 modifier = Modifier

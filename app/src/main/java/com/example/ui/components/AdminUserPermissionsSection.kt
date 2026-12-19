@@ -101,10 +101,10 @@ fun AdminUserPermissionsSection(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "USER ACCESS & PERMISSIONS",
+                text = "User Access Management",
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.5.sp
+                    letterSpacing = 0.3.sp
                 ),
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -260,7 +260,7 @@ private fun UserPermissionCard(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = profile.displayName.ifBlank { if (isAdminAccount) "Administrator" else "Verified User" },
+                        text = profile.displayName.ifBlank { if (isAdminAccount) "Administrator" else "User" },
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
