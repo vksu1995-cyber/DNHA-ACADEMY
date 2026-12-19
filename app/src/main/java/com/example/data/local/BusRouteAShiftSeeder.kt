@@ -1,0 +1,421 @@
+package com.example.data.local
+
+import com.example.data.model.BusRouteRecord
+import com.example.data.model.BusShift
+import com.example.data.model.BusStop
+import com.example.data.util.BusRouteTimeNormalizer
+
+/**
+ * Authoritative A Shift Bus Routes extracted page-by-page from the official PDF Roster.
+ */
+object BusRouteAShiftSeeder {
+
+    private fun stop(seq: Int, name: String, landmark: String = "", rawTime: String): BusStop {
+        val norm = BusRouteTimeNormalizer.normalize(rawTime, "A")
+        return BusStop(
+            sequence = seq,
+            stopName = name,
+            landmark = landmark,
+            rawTime = norm.rawTime,
+            normalizedTime = norm.displayTime,
+            isDropOnly = norm.isDropOnly,
+            isPickupOnly = norm.isPickupOnly,
+            stopRemark = norm.stopRemark,
+            specialNote = norm.specialNote
+        )
+    }
+
+    fun getRoutes(): List<BusRouteRecord> = listOf(
+        // Page 1: ROUTE NO. 3
+        BusRouteRecord(
+            id = "A_R3",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO. 3",
+            routeName = "GHITORNI TO DNHA & BACK",
+            vehicleNumber = "HR55AV5641",
+            transportName = "EXPATARIA TRANSPORT",
+            transportCategory = "Expatria",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9560028412",
+            destination = "DNHA Via Highway",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 1,
+            stops = listOf(
+                stop(1, "Ghitorni School", "", "452"),
+                stop(2, "Manoj Property", "", "453"),
+                stop(3, "Ghitorni Red Light", "", "455"),
+                stop(4, "Aaya Nagar", "", "458"),
+                stop(5, "Maruti Vihar", "", "503"),
+                stop(6, "MG Road Metro Station", "", "504"),
+                stop(7, "IFFCO Chownk", "", "505"),
+                stop(8, "Jal Vayu Vihar", "", "508"),
+                stop(9, "Jharsa Chowk.", "", "509"),
+                stop(10, "Reliance Fresh", "", "512"),
+                stop(11, "Hans Enclave", "", "N/A"),
+                stop(12, "Rajeev Chownk", "", "Route No 8"),
+                stop(13, "Raj Nagar (Foot Over Bridge) (Jaipur side)", "", "514"),
+                stop(14, "Anaj Mandi", "", "515"),
+                stop(15, "Hero Honda chowk", "", "Route No 8"),
+                stop(16, "Khansha Chowk", "", "Route No 8"),
+                stop(17, "Narsinghpur (NH- 8)", "", "523"),
+                stop(18, "Rampura", "", "524"),
+                stop(19, "Khirkidaula", "", "526"),
+                stop(20, "Ravi Hotel", "", "530"),
+                stop(21, "Denso Apartment ( only Pickup)", "", "ONLY C SHIFT PICKUP"),
+                stop(23, "IMT Chowk", "", "535")
+            )
+        ),
+        // Page 4: ROUTE No. 4
+        BusRouteRecord(
+            id = "A_R4",
+            shift = BusShift.A,
+            routeNumber = "ROUTE No. 4",
+            routeName = "Sec 12/A to DNHA & Back",
+            vehicleCapacity = "47 seater",
+            vehicleNumber = "2355",
+            transportName = "Seahawk",
+            transportCategory = "Sea Hawk",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9899610285",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "0540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 4,
+            stops = listOf(
+                stop(1, "Sec 12/A", "", "0445"),
+                stop(2, "Rajeev Nagar (Gali No. 5)", "", "0448"),
+                stop(3, "Rajasthan Restaurant", "", "0449"),
+                stop(4, "SBI Bank-Sheetla Colony", "", "0455"),
+                stop(5, "Jai Cinema", "", "0458"),
+                stop(6, "Aryan Hospital", "", "0459"),
+                stop(7, "New Colony Mode", "", "0500"),
+                stop(8, "Gurudwara Chowk", "", "0501"),
+                stop(9, "Madanpuri (Gali No. 3)", "", "0503"),
+                stop(10, "Madanpuri (Gali No. 8)", "", "0504"),
+                stop(11, "Pataudi Chowk", "", "0505"),
+                stop(12, "Tikona Park Police Chowki", "", "0506"),
+                stop(13, "Shiv Nagar", "", "0507"),
+                stop(14, "Kadipur-Nathu Sweets", "", "0508"),
+                stop(15, "Sec-10 A Bikaner", "", "0509")
+            )
+        ),
+        // Page 7: ROUTE NO 5
+        BusRouteRecord(
+            id = "A_R5",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO 5",
+            routeName = "SEC 7 EXTN TO DNHA & BACK",
+            vehicleCapacity = "47 Seater",
+            vehicleNumber = "HR55AV3589",
+            transportName = "EXPATARIA TRANSPORT",
+            transportCategory = "Expatria",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9560028412",
+            destination = "DNHA Via Dwarka Expressway",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 7,
+            stops = listOf(
+                stop(1, "Stymerra Chowk ( Dwarka Expressway).", "", "500"),
+                stop(2, "Basai (Canera Bank)", "", "502"),
+                stop(3, "Basai Chowk", "", "503"),
+                stop(4, "Sector 9 More", "", "505"),
+                stop(5, "Sector 9 ESIC Hospital", "", "506"),
+                stop(6, "Sector 7 Gate", "", "507"),
+                stop(7, "Sec.-7 (Housing Board)", "", "508"),
+                stop(8, "Sec.-7 Extn More (Vivekananda Academy)", "", "510")
+            )
+        ),
+        // Page 9: ROUTE NO, 6
+        BusRouteRecord(
+            id = "A_R6",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, 6",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "0894/5672",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA Via Highway",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "0540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 9,
+            stops = listOf(
+                stop(1, "R P S Sector 22", "", "0448"),
+                stop(2, "Sec 23 A Palam Vihar", "", "0451"),
+                stop(3, "PALAM VIHAR", "", "0456"),
+                stop(4, "ASHOK VIHAR Ph III J Block", "", "0458"),
+                stop(5, "ANSAL PALAM VIHAR (C - II) PALM TREE HOTEL", "", "0459"),
+                stop(6, "ASHOK VIHAR ( SE. - 5 )", "", "0501"),
+                stop(7, "C-2 ASHOK VIHAR", "", "0502"),
+                stop(8, "Sec.4 Cut (To Market)", "", "5:03"),
+                stop(9, "Sector 7", "", "0505"),
+                stop(10, "Sector 4/7 Crossing", "", "0506"),
+                stop(11, "Sector 9, Petrol Pump", "", "0511")
+            )
+        ),
+        // Page 12: ROUTE No. 6 Extra
+        BusRouteRecord(
+            id = "A_R6_EXTRA",
+            shift = BusShift.A,
+            routeNumber = "ROUTE No. 6 Extra",
+            routeName = "SEC 4 MARKET TO DNHA & BACK",
+            vehicleNumber = "2355",
+            transportName = "EXPATARIA TRANSPORT",
+            transportCategory = "Expatria",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9560028412",
+            destination = "DNHA VIA HIGHWAY",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "0540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 12,
+            stops = listOf(
+                stop(1, "SEC-4 MARKET", "", "0505"),
+                stop(2, "CCA School", "", "0510"),
+                stop(3, "Greenland Public School", "", "0511"),
+                stop(4, "Sector 4& 7 police chowki", "", "0512"),
+                stop(5, "Sector 9 Petrol Pump", "", "0514"),
+                stop(6, "Sector-9 ESI Hospital", "", "0515"),
+                stop(7, "Sec 9 More", "", "0517"),
+                stop(8, "Umang Chowk", "", "0522")
+            )
+        ),
+        // Page 14: ROUTE No. 8
+        BusRouteRecord(
+            id = "A_R8",
+            shift = BusShift.A,
+            routeNumber = "ROUTE No. 8",
+            routeName = "RAJ NAGAR TO DNHA & BACK",
+            vehicleNumber = "4566",
+            transportName = "Sea Hawk",
+            transportCategory = "Sea Hawk",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9899610285",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "0540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 14,
+            stops = listOf(
+                stop(1, "Raj Nagar ( Right Side)", "", "Drop Only"),
+                stop(2, "Raj Nagar ( Left Side)", "", "0510"),
+                stop(3, "Anaj Mandi( left Side)", "", "0511"),
+                stop(4, "Shanti Nagar", "", "0512"),
+                stop(5, "Rajeev chowk", "", "0513"),
+                stop(6, "Hans Enclave", "", "0514"),
+                stop(7, "Raj Nagar (Below the foot over bridge )", "", "0515"),
+                stop(8, "Hero Honda Chowk", "", "0517"),
+                stop(9, "Khansdsa Chowk", "", "0519"),
+                stop(10, "Denso Apartment ( only Pickup)", "", "533")
+            )
+        ),
+        // Page 17: ROUTE NO, 9
+        BusRouteRecord(
+            id = "A_R9",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, 9",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "4589",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA Via Highway",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "0540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 17,
+            stops = listOf(
+                stop(1, "Railways Station Mandi", "", "500"),
+                stop(2, "Daulatabad Flyover", "", "501"),
+                stop(3, "Luxman Vihar", "", "503"),
+                stop(4, "Harsh vatika", "", "504"),
+                stop(5, "Shani Mandir", "", "505"),
+                stop(6, "Sector 4 More", "", "506"),
+                stop(7, "Dhanawapur Pathak More", "", "507"),
+                stop(8, "Civil Hospital Sec-10 GGN", "", "513 Only Pickup")
+            )
+        ),
+        // Page 19: ROUTE NO, RAJENDRA PARK
+        BusRouteRecord(
+            id = "A_R_RAJENDRA_PARK",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, RAJENDRA PARK",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "9432",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA Via Dwarka Expressway",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 19,
+            stops = listOf(
+                stop(1, "Mahadev Property (new palam vihar)", "", "NA"),
+                stop(2, "Chirag Hospital", "", "445"),
+                stop(3, "Prakash Banquet hall", "", "446"),
+                stop(4, "Durga Sweets", "", "447"),
+                stop(5, "Mahaluxmi Garden", "", "448"),
+                stop(6, "Shani Mandir, Rajendra Park", "", "449"),
+                stop(7, "Daultabad Flyover", "", "453"),
+                stop(8, "Zara Aavaas", "", "454"),
+                stop(9, "Dhanvapur Road, Surat Nagar(Near Petrol Pump)", "", "455"),
+                stop(10, "Civil Hospital Sector 10", "", "NA"),
+                stop(11, "Shree Shyam Chowk", "", "502"),
+                stop(12, "Dhankot Nahar Chowk", "", "503"),
+                stop(13, "Habitat Sec 99A", "", "505"),
+                stop(14, "Dhankot Police Chowki", "", "507"),
+                stop(15, "Canara bank Basai", "", "NA"),
+                stop(16, "Dwarka Expressway (Sector 88) Rly OB", "", "510"),
+                stop(17, "Sec.93", "", "517")
+            )
+        ),
+        // Page 22: ROUTE NO, MANESAR
+        BusRouteRecord(
+            id = "A_R_MANESAR",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, MANESAR",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "0221",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 22,
+            stops = listOf(
+                stop(1, "Naharpur", "", "0525"),
+                stop(2, "IMT Chowk", "", "0527"),
+                stop(3, "Denso Apartment", "", "0528")
+            )
+        ),
+        // Page 25: ROUTE No. BHIWADI
+        BusRouteRecord(
+            id = "A_R_BHIWADI",
+            shift = BusShift.A,
+            routeNumber = "ROUTE No. BHIWADI",
+            routeName = "RAJ NAGAR TO DNHA & BACK",
+            vehicleNumber = "4566",
+            transportName = "Sea Hawk",
+            transportCategory = "Sea Hawk",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "9899610285",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 25,
+            stops = listOf(
+                stop(1, "Krish City", "", "420"),
+                stop(2, "Trehan", "", "430"),
+                stop(3, "Omaxe City", "", "435"),
+                stop(4, "Avalon", "", "438"),
+                stop(5, "The Essentia", "", "440"),
+                stop(6, "Vatika", "", "441"),
+                stop(7, "Cosmos", "", "442"),
+                stop(8, "MVL Corel", "", "443"),
+                stop(9, "BDI", "", "444"),
+                stop(10, "Vardha ashram", "", "445"),
+                stop(11, "Arawali Apartment", "", "446"),
+                stop(12, "Sector-4", "", "448"),
+                stop(13, "Sri Ram Traders", "", "452"),
+                stop(14, "MRF Tyre", "", "453"),
+                stop(15, "Dwarkadhis", "", "455"),
+                stop(16, "Kapdiwas", "", "458"),
+                stop(17, "Bilaspur", "", "505"),
+                stop(18, "Panchgaon", "", "512"),
+                stop(19, "Manesar Bus Stand", "", "525")
+            )
+        ),
+        // Page 28: ROUTE NO, REWARI
+        BusRouteRecord(
+            id = "A_R_REWARI",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, REWARI",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "0221",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 28,
+            stops = listOf(
+                stop(1, "Pilot Chownk", "", "425"),
+                stop(2, "Shakti Nagar", "", "427"),
+                stop(3, "Maars Hospital (Public Health Office)", "", "428"),
+                stop(4, "Mahasingh Chownk", "", "429"),
+                stop(5, "Ambedkar Chownk", "", "431"),
+                stop(6, "Naiwali Chownk", "", "433"),
+                stop(7, "Maharaja Palace", "", "435"),
+                stop(8, "Railway Station", "", "436"),
+                stop(9, "Govt Hospital", "", "437"),
+                stop(10, "Bountra School", "", "440"),
+                stop(11, "Ram Vatika", "", "441"),
+                stop(12, "Dharuhera Chungi", "", "442"),
+                stop(13, "Ghisa ki Dhani", "", "443"),
+                stop(14, "Uttam Nagar", "", "444"),
+                stop(15, "Police Line", "", "446"),
+                stop(16, "Dharuhera Bus Stand", "", "500"),
+                stop(17, "Housing Board", "", "501"),
+                stop(18, "MANESAR BUS STAND", "", "520")
+            )
+        ),
+        // Page 31: ROUTE NO, JHAJJAR
+        BusRouteRecord(
+            id = "A_R_JHAJJAR",
+            shift = BusShift.A,
+            routeNumber = "ROUTE NO, JHAJJAR",
+            routeName = "PALAM VIHAR TO DNHA & BACK",
+            vehicleNumber = "0221",
+            transportName = "Rajeev Travels",
+            transportCategory = "Rajeev Travels",
+            driverSupervisorName = "Supervisor",
+            driverSupervisorNumber = "+91 6387539325",
+            destination = "DNHA",
+            destinationTime = "05:40 AM",
+            destinationRawTime = "540",
+            sourceDocument = "Shift Roster",
+            sourcePage = 31,
+            stops = listOf(
+                stop(1, "Sector-9", "", "425"),
+                stop(2, "Sitaram Gate", "", "426"),
+                stop(3, "Indane Gas Gowdown", "", "427"),
+                stop(4, "Kaka Hotel", "", "434"),
+                stop(5, "Bhagat Singh Chowk", "", "N/A"),
+                stop(6, "Shaheed Chhikara Chowk", "", "436"),
+                stop(7, "SUBHASH NAGAR", "", "437"),
+                stop(8, "Mahila Thana", "", "438"),
+                stop(9, "IFB Point", "", "439"),
+                stop(10, "Petrol Pump", "", "440"),
+                stop(11, "Silani Gate", "", "441"),
+                stop(12, "Mini Sectt", "", "442"),
+                stop(13, "Gaushala (Gurgaon Flyover)", "", "444"),
+                stop(14, "Yakubpur", "", "458"),
+                stop(15, "Maruti Kunj", "", "507"),
+                stop(16, "Amaya Greens", "", "508"),
+                stop(17, "Omkar Hospital", "", "509"),
+                stop(18, "Farukhnagar Bus Stand", "", "510"),
+                stop(19, "Farrukhnagar T Point", "", "511"),
+                stop(20, "Anaj Mandi", "", "512"),
+                stop(21, "Ramson Shitiz", "", "522"),
+                stop(22, "TCI Mode", "", "523")
+            )
+        )
+    )
+}

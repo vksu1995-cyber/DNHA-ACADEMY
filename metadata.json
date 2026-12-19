@@ -1,0 +1,6 @@
+{
+  "name": "DNHA ACADEMY",
+  "description": "Vehicle Search & Transport Management Application for DNHA ACADEMY with Natural Indian Voice AI Assistant, role-based access, bus routes, and real-time synchronization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "158579893668",
+    "project_id": "dnha-academy",
+    "storage_bucket": "dnha-academy.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:158579893668:android:e8ec78d7c9926decc84d31",
+        "android_client_info": {
+          "package_name": "com.aistudio.dnhaacademy.vk892j"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDB6DLvJI3yuBB1sJnKF2HqjADA9PLC49Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

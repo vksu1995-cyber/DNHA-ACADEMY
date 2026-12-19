@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Academy Shield Crest Badge -->
+    <path
+        android:fillColor="#E6C5221F"
+        android:pathData="M54,20L76,28C76,46 66,62 54,68C42,62 32,46 32,28L54,20Z" />
+
+    <!-- Sleek Modern Vehicle Silhouette in Pure White -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40,42L44,34C44.6,32.8 45.8,32 47.1,32L60.9,32C62.2,32 63.4,32.8 64,34L68,42L70,42C71.1,42 72,42.9 72,44L72,49C72,49.6 71.6,50 71,50L71,53C71,53.6 70.6,54 70,54L68,54C67.4,54 67,53.6 67,53L67,50L41,50L41,53C41,53.6 40.6,54 40,54L38,54C37.4,54 37,53.6 37,53L37,50L36,50C35.4,50 35,49.6 35,49L35,44C35,42.9 35.9,42 37,42L40,42ZM46.5,35L43.5,41L64.5,41L61.5,35L46.5,35ZM41,46C41.8,46 42.5,45.3 42.5,44.5C42.5,43.7 41.8,43 41,43C40.2,43 39.5,43.7 39.5,44.5C39.5,45.3 40.2,46 41,46ZM67,46C67.8,46 68.5,45.3 68.5,44.5C68.5,43.7 67.8,43 67,43C66.2,43 65.5,43.7 65.5,44.5C65.5,45.3 66.2,46 67,46Z" />
+
+    <!-- Prominent Search Glass in Gold & Crisp White -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFD700"
+        android:strokeWidth="3.2"
+        android:pathData="M50,60A14,14 0 1,0 78,60A14,14 0 1,0 50,60Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFD700"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M74,70L86,82" />
+
+    <!-- Center Search Glass Star / Glow -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64,54L65.5,58.5L70,60L65.5,61.5L64,66L62.5,61.5L58,60L62.5,58.5Z" />
+
+    <!-- Bottom Badge Label / Foundation -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,86L78,86A2,2 0 0,1 80,88L80,89A2,2 0 0,1 78,91L30,91A2,2 0 0,1 28,89L28,88A2,2 0 0,1 30,86Z" />
+</vector>

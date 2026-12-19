@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata stored at /users/{userId}. Strictly isolated to the document owner and verified administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1..80 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional verified user email address (max 120 chars)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ADMIN"],
+          "description": "Role assigned by server/admin verification; non-admins can only register as USER."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Authoritative Cloud Admin registry stored at /admins/{adminUid}. Only readable by owner or verified admins; writable only by verified admins.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN"],
+          "description": "Must equal ADMIN."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional admin email address (max 120 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["role", "createdAt", "updatedAt"]
+    },
+    "AccessProfile": {
+      "title": "AccessProfile",
+      "description": "Granular standard-user visibility flags managed by administrators without storing passwords or hashes.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "description": "Profile identifier matching document ID (e.g. Denso)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER"],
+          "description": "Profile tier role (USER)."
+        },
+        "showName": { "type": "boolean" },
+        "showMemberNo": { "type": "boolean" },
+        "showMobile": { "type": "boolean" },
+        "showDepartment": { "type": "boolean" },
+        "showBusRoute": { "type": "boolean" },
+        "showTransportHelpDesk": { "type": "boolean" },
+        "showAiAssistant": { "type": "boolean" },
+        "showHamburgerMenu": { "type": "boolean" },
+        "showAllTeamMembers": { "type": "boolean" },
+        "showHelpMenu": { "type": "boolean" },
+        "hasAllDetailsPermission": { "type": "boolean" },
+        "displayName": {
+          "type": "string",
+          "description": "Profile display label (1..80 chars)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the verified admin who created or last modified this profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "profileId",
+        "role",
+        "showName",
+        "showMemberNo",
+        "showMobile",
+        "showDepartment",
+        "showBusRoute",
+        "showTransportHelpDesk",
+        "showAiAssistant",
+        "showHamburgerMenu",
+        "showAllTeamMembers",
+        "showHelpMenu",
+        "hasAllDetailsPermission",
+        "displayName",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VehicleRecord": {
+      "title": "VehicleRecord",
+      "description": "Full DNHA ACADEMY vehicle register record including employee PII (Admin-only collection).",
+      "type": "object",
+      "properties": {
+        "pageNumber": { "type": "integer" },
+        "rawVehicleNumber": { "type": "string" },
+        "normalizedVehicles": { "type": "string" },
+        "teamMemberNumber": { "type": "string" },
+        "teamMemberName": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "department": { "type": "string" },
+        "vehicleLabel": { "type": "string" },
+        "vehicleCategory": { "type": "string" },
+        "sourceBlock": { "type": "integer" },
+        "needsReview": { "type": "boolean" },
+        "reviewNotes": { "type": "string" },
+        "sourceFileName": { "type": "string" },
+        "tenantId": {
+          "type": "string",
+          "enum": ["dnha_academy"]
+        },
+        "uploadedByUid": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "pageNumber",
+        "rawVehicleNumber",
+        "normalizedVehicles",
+        "teamMemberNumber",
+        "teamMemberName",
+        "mobileNumber",
+        "department",
+        "vehicleLabel",
+        "vehicleCategory",
+        "sourceBlock",
+        "needsReview",
+        "reviewNotes",
+        "sourceFileName",
+        "tenantId",
+        "uploadedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VehicleDirectoryEntry": {
+      "title": "VehicleDirectoryEntry",
+      "description": "Sanitized non-PII vehicle plate index synced for standard authenticated users.",
+      "type": "object",
+      "properties": {
+        "pageNumber": { "type": "integer" },
+        "rawVehicleNumber": { "type": "string" },
+        "normalizedVehicles": { "type": "string" },
+        "vehicleLabel": { "type": "string" },
+        "vehicleCategory": { "type": "string" },
+        "sourceBlock": { "type": "integer" },
+        "sourceFileName": { "type": "string" },
+        "tenantId": {
+          "type": "string",
+          "enum": ["dnha_academy"]
+        },
+        "uploadedByUid": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "pageNumber",
+        "rawVehicleNumber",
+        "normalizedVehicles",
+        "vehicleLabel",
+        "vehicleCategory",
+        "sourceBlock",
+        "sourceFileName",
+        "tenantId",
+        "uploadedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Per-user authenticated profile records isolated strictly to owner or verified Admin."
+    },
+    "/admins/{adminUid}": {
+      "schema": "AdminAccount",
+      "description": "Delegated verified administrators authorized for full vehicle register management."
+    },
+    "/access_profiles/{profileId}": {
+      "schema": "AccessProfile",
+      "description": "Granular standard-user visibility flags (read via single-document get, Admin-only write)."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": "VehicleRecord",
+      "description": "Full DNHA ACADEMY vehicle register containing employee PII (strictly Admin-only read and write)."
+    },
+    "/vehicle_directory/{vehicleId}": {
+      "schema": "VehicleDirectoryEntry",
+      "description": "Sanitized non-PII vehicle index readable via tenantId filter by signed-in users and writable only by Admin."
+    }
+  }
+}

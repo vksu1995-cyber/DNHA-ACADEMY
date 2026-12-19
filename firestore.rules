@@ -1,0 +1,306 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net for all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Security Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'vksu1995@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (
+          isSignedIn() &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'ADMIN'
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Schema Validation Helpers
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        data.role in ['USER', 'ADMIN'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminAccount(data) {
+      return data.role == 'ADMIN' &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAccessProfile(data) {
+      return data.profileId is string && data.profileId.size() >= 1 && data.profileId.size() <= 64 &&
+        data.role == 'USER' &&
+        data.showName is bool &&
+        data.showMemberNo is bool &&
+        data.showMobile is bool &&
+        data.showDepartment is bool &&
+        data.showBusRoute is bool &&
+        data.showTransportHelpDesk is bool &&
+        data.showAiAssistant is bool &&
+        data.showHamburgerMenu is bool &&
+        data.showAllTeamMembers is bool &&
+        data.showHelpMenu is bool &&
+        data.hasAllDetailsPermission is bool &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVehicleRecord(data) {
+      return data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 1000 &&
+        data.rawVehicleNumber is string && data.rawVehicleNumber.size() >= 1 && data.rawVehicleNumber.size() <= 100 &&
+        data.normalizedVehicles is string && data.normalizedVehicles.size() <= 200 &&
+        data.teamMemberNumber is string && data.teamMemberNumber.size() <= 50 &&
+        data.teamMemberName is string && data.teamMemberName.size() <= 120 &&
+        data.mobileNumber is string && data.mobileNumber.size() <= 80 &&
+        data.department is string && data.department.size() <= 80 &&
+        data.vehicleLabel is string && data.vehicleLabel.size() <= 60 &&
+        data.vehicleCategory is string && data.vehicleCategory.size() <= 30 &&
+        data.sourceBlock is int && data.sourceBlock >= 0 && data.sourceBlock <= 10 &&
+        data.needsReview is bool &&
+        data.reviewNotes is string && data.reviewNotes.size() <= 300 &&
+        data.sourceFileName is string && data.sourceFileName.size() <= 150 &&
+        data.tenantId == 'dnha_academy' &&
+        data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVehicleDirectoryEntry(data) {
+      return data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 1000 &&
+        data.rawVehicleNumber is string && data.rawVehicleNumber.size() >= 1 && data.rawVehicleNumber.size() <= 100 &&
+        data.normalizedVehicles is string && data.normalizedVehicles.size() <= 200 &&
+        data.vehicleLabel is string && data.vehicleLabel.size() <= 60 &&
+        data.vehicleCategory is string && data.vehicleCategory.size() <= 30 &&
+        data.sourceBlock is int && data.sourceBlock >= 0 && data.sourceBlock <= 10 &&
+        data.sourceFileName is string && data.sourceFileName.size() <= 150 &&
+        data.tenantId == 'dnha_academy' &&
+        data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId}: PII-isolated per-user profile documents
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        isOwner(userId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        (incoming().role == 'USER' || isAdmin());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            (!('email' in incoming()) ? !('email' in existing()) : ('email' in existing() && incoming().email == existing().email)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // /admins/{adminUid}: Delegated verified Cloud Administrators
+    // -------------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminAccount(incoming()) &&
+        incoming().keys().hasAll(['role', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['role', 'email', 'createdAt', 'updatedAt']);
+
+      allow update: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminAccount(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'email', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // -------------------------------------------------------------------------
+    // /access_profiles/{profileId}: UI visibility settings (no secrets)
+    // -------------------------------------------------------------------------
+    match /access_profiles/{profileId} {
+      allow get: if isSignedIn() && isValidId(profileId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(profileId) &&
+        isValidAccessProfile(incoming()) &&
+        incoming().profileId == profileId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'profileId', 'role', 'showName', 'showMemberNo', 'showMobile',
+          'showDepartment', 'showBusRoute', 'showTransportHelpDesk',
+          'showAiAssistant', 'showHamburgerMenu', 'showAllTeamMembers',
+          'showHelpMenu', 'hasAllDetailsPermission', 'displayName',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'profileId', 'role', 'showName', 'showMemberNo', 'showMobile',
+          'showDepartment', 'showBusRoute', 'showTransportHelpDesk',
+          'showAiAssistant', 'showHamburgerMenu', 'showAllTeamMembers',
+          'showHelpMenu', 'hasAllDetailsPermission', 'displayName',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(profileId) &&
+        isValidAccessProfile(incoming()) &&
+        incoming().profileId == existing().profileId &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'showName', 'showMemberNo', 'showMobile', 'showDepartment',
+          'showBusRoute', 'showTransportHelpDesk', 'showAiAssistant',
+          'showHamburgerMenu', 'showAllTeamMembers', 'showHelpMenu',
+          'hasAllDetailsPermission', 'displayName', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(profileId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /vehicles/{vehicleId}: Full employee + vehicle PII register (Admin ONLY)
+    // -------------------------------------------------------------------------
+    match /vehicles/{vehicleId} {
+      allow get: if isAdmin() && isValidId(vehicleId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(vehicleId) &&
+        isValidVehicleRecord(incoming()) &&
+        incoming().uploadedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'teamMemberNumber', 'teamMemberName', 'mobileNumber',
+          'department', 'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'needsReview', 'reviewNotes', 'sourceFileName', 'tenantId',
+          'uploadedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'teamMemberNumber', 'teamMemberName', 'mobileNumber',
+          'department', 'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'needsReview', 'reviewNotes', 'sourceFileName', 'tenantId',
+          'uploadedByUid', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(vehicleId) &&
+        isValidVehicleRecord(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().uploadedByUid == existing().uploadedByUid &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'teamMemberNumber', 'teamMemberName', 'mobileNumber',
+          'department', 'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'needsReview', 'reviewNotes', 'sourceFileName', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(vehicleId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /vehicle_directory/{vehicleId}: Sanitized non-PII vehicle index
+    // -------------------------------------------------------------------------
+    match /vehicle_directory/{vehicleId} {
+      allow get: if isSignedIn() && isValidId(vehicleId) && (isAdmin() || existing().tenantId == 'dnha_academy');
+      allow list: if isSignedIn() && (existing().tenantId == 'dnha_academy' || isBootstrappedAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(vehicleId) &&
+        isValidVehicleDirectoryEntry(incoming()) &&
+        incoming().uploadedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'sourceFileName', 'tenantId', 'uploadedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'sourceFileName', 'tenantId', 'uploadedByUid',
+          'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(vehicleId) &&
+        isValidVehicleDirectoryEntry(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().uploadedByUid == existing().uploadedByUid &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pageNumber', 'rawVehicleNumber', 'normalizedVehicles',
+          'vehicleLabel', 'vehicleCategory', 'sourceBlock',
+          'sourceFileName', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(vehicleId);
+    }
+  }
+}
