@@ -341,6 +341,14 @@ class MasterDatasetReplacementTest {
             store.value = store.value.filterNot { it.id == record.id }
         }
 
+        override suspend fun getByCloudDocId(cloudDocId: String): VehicleRecord? =
+            store.value.firstOrNull { it.cloudDocId == cloudDocId }
+
+        override suspend fun deleteRecordsByIds(ids: List<Long>) {
+            val idSet = ids.toSet()
+            store.value = store.value.filterNot { it.id in idSet }
+        }
+
         override suspend fun deleteRecordById(id: Long) {
             store.value = store.value.filterNot { it.id == id }
         }

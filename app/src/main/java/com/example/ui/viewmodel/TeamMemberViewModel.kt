@@ -19,6 +19,7 @@ data class TeamMemberUiState(
     val allMembers: List<TeamMember> = emptyList(),
     val filteredMembers: List<TeamMember> = emptyList(),
     val isLoading: Boolean = true,
+    val isSaving: Boolean = false,
     val selectedDepartmentFilter: String = "ALL",
     val availableDepartments: List<String> = emptyList(),
     val actionMessage: String? = null,
@@ -88,35 +89,74 @@ class TeamMemberViewModel(
         _uiState.update { it.copy(actionMessage = null, errorMessage = null) }
     }
 
-    fun addTeamMember(member: TeamMember) {
+    fun addTeamMember(member: TeamMember, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isSaving) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             try {
                 repository.addTeamMember(member)
-                _uiState.update { it.copy(actionMessage = "Team member added successfully!") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        actionMessage = "Team member added & synced!"
+                    )
+                }
+                onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "Failed to add member: ${e.message}") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Failed to add member: ${e.message ?: "Check connection"}"
+                    )
+                }
             }
         }
     }
 
-    fun updateTeamMember(member: TeamMember) {
+    fun updateTeamMember(member: TeamMember, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isSaving) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             try {
                 repository.updateTeamMember(member)
-                _uiState.update { it.copy(actionMessage = "Team member updated successfully!") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        actionMessage = "Team member updated & synced!"
+                    )
+                }
+                onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "Failed to update member: ${e.message}") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Failed to update member: ${e.message ?: "Check connection"}"
+                    )
+                }
             }
         }
     }
 
-    fun deleteTeamMember(member: TeamMember) {
+    fun deleteTeamMember(member: TeamMember, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isSaving) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             try {
                 repository.deleteTeamMember(member)
-                _uiState.update { it.copy(actionMessage = "Team member removed.") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        actionMessage = "Team member removed & synced."
+                    )
+                }
+                onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "Failed to delete: ${e.message}") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Failed to delete: ${e.message ?: "Check connection"}"
+                    )
+                }
             }
         }
     }

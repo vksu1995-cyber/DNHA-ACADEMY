@@ -17,5 +17,6 @@ data class TransportHelpDeskContact(
     val additionalContactName: String = "",
     val additionalContactMobile: String = "",
     val notes: String = "",
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val cloudDocId: String = ""
 )

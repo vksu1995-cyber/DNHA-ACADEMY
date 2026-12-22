@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.cloud.CloudSyncManager
 import com.example.data.local.TeamMemberDao
 import com.example.data.model.TeamMember
 import kotlinx.coroutines.Dispatchers
@@ -10,7 +11,8 @@ import org.json.JSONArray
 
 class TeamMemberRepository(
     private val teamMemberDao: TeamMemberDao,
-    private val context: Context
+    private val context: Context,
+    private val cloudSyncManager: CloudSyncManager? = null
 ) {
     fun getAllTeamMembersFlow(): Flow<List<TeamMember>> =
         teamMemberDao.getAllTeamMembersFlow()
@@ -54,18 +56,36 @@ class TeamMemberRepository(
     }
 
     suspend fun addTeamMember(member: TeamMember): Long = withContext(Dispatchers.IO) {
-        teamMemberDao.insertTeamMember(member)
+        val docId = if (cloudSyncManager != null) {
+            cloudSyncManager.uploadTeamMember(member).getOrThrow()
+        } else {
+            member.cloudDocId
+        }
+        teamMemberDao.insertTeamMember(member.copy(cloudDocId = docId))
     }
 
     suspend fun updateTeamMember(member: TeamMember) = withContext(Dispatchers.IO) {
-        teamMemberDao.updateTeamMember(member.copy(updatedAt = System.currentTimeMillis()))
+        val updated = member.copy(updatedAt = System.currentTimeMillis())
+        val docId = if (cloudSyncManager != null) {
+            cloudSyncManager.uploadTeamMember(updated).getOrThrow()
+        } else {
+            updated.cloudDocId
+        }
+        teamMemberDao.updateTeamMember(updated.copy(cloudDocId = docId))
     }
 
     suspend fun deleteTeamMember(member: TeamMember) = withContext(Dispatchers.IO) {
+        if (cloudSyncManager != null) {
+            cloudSyncManager.deleteTeamMember(member).getOrThrow()
+        }
         teamMemberDao.deleteTeamMember(member)
     }
 
     suspend fun deleteTeamMemberById(id: Long) = withContext(Dispatchers.IO) {
+        val existing = teamMemberDao.getTeamMemberById(id)
+        if (existing != null && cloudSyncManager != null) {
+            cloudSyncManager.deleteTeamMember(existing).getOrThrow()
+        }
         teamMemberDao.deleteById(id)
     }
 }

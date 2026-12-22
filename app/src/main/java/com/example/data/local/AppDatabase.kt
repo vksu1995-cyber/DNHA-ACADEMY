@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
         VehicleDatasetBackup::class,
         DatasetImportHistory::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -162,6 +162,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureColumnExists(db, "vehicle_records", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
+                ensureColumnExists(db, "transport_help_desk", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
+                ensureColumnExists(db, "team_members", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val appContext = context.applicationContext
@@ -170,7 +178,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "dnha_academy_vehicle.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
@@ -199,6 +207,9 @@ abstract class AppDatabase : RoomDatabase() {
                             ensureColumnExists(db, "vehicle_records", "needsReview", "INTEGER NOT NULL DEFAULT 0")
                             ensureColumnExists(db, "vehicle_records", "reviewNotes", "TEXT NOT NULL DEFAULT ''")
                             ensureColumnExists(db, "vehicle_records", "sourceFileName", "TEXT NOT NULL DEFAULT 'TMS VEH VIKAS 1.pdf'")
+                            ensureColumnExists(db, "vehicle_records", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
+                            ensureColumnExists(db, "transport_help_desk", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
+                            ensureColumnExists(db, "team_members", "cloudDocId", "TEXT NOT NULL DEFAULT ''")
 
                             CoroutineScope(Dispatchers.IO).launch {
                                 INSTANCE?.let { database ->

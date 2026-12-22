@@ -702,4 +702,260 @@ test("Unverified authenticated email account is blocked from ALL protected colle
   await assertFails(
     unverifiedDb.collection("vehicle_directory").where("tenantId", "==", "dnha_academy").get()
   );
+
+  // /bus_routes, /help_desk, /team_members
+  await assertFails(unverifiedDb.collection("bus_routes").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(unverifiedDb.collection("help_desk").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(unverifiedDb.collection("team_members").where("tenantId", "==", "dnha_academy").get());
 });
+
+// -----------------------------------------------------------------------------
+// 7. Live Admin Broadcast & Permission-Gated Reads for Bus Routes, Help Desk,
+//    Team Members, and Detail-Permitted Vehicles
+// -----------------------------------------------------------------------------
+function validBusRoutePayload(id, updatedByUid, extra = {}) {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    id,
+    shift: "G",
+    routeNumber: "Route No - 1",
+    routeName: "BASAI TO DNHA",
+    stops: [
+      {
+        sequence: 1,
+        stopName: "Basai Chowk",
+        landmark: "Near Bus Stand",
+        rawTime: "0700",
+        normalizedTime: "07:00 AM",
+        isDropOnly: false,
+        isPickupOnly: false,
+        stopRemark: "",
+        specialNote: "",
+      },
+    ],
+    vehicleCapacity: "40",
+    vehicleNumber: "0311",
+    transportName: "Sea Hawk",
+    transportCategory: "Bus",
+    driverSupervisorName: "Rajeev Kumar",
+    driverSupervisorNumber: "+91 9899610285",
+    driverName: "Ramesh",
+    driverContact: "9811112222",
+    supervisorName: "Sea Hawk",
+    supervisorContact: "9899610285",
+    coordinatorName: "Coordinator",
+    coordinatorContact: "9999644915",
+    destination: "DNHA",
+    destinationTime: "08:10 AM",
+    destinationRawTime: "0810",
+    sourceDocument: "PDF Roster",
+    sourcePage: 1,
+    effectiveDate: "2026-01-01",
+    notes: "",
+    isAlternativeRoster: false,
+    isAdminModified: true,
+    tenantId: "dnha_academy",
+    updatedByUid,
+    createdAt: ts,
+    updatedAt: ts,
+    ...extra,
+  };
+}
+
+function validHelpDeskPayload(updatedByUid, extra = {}) {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    companyName: "Sea Hawk",
+    supervisorName: "Rajeev Kumar",
+    supervisorMobile: "+91 9899610285",
+    officeMobile: "+91 9999644915",
+    officeInchargeName: "Vikaram",
+    officeInchargeMobile: "+91 8750696286",
+    additionalContactType: "",
+    additionalContactName: "",
+    additionalContactMobile: "",
+    notes: "",
+    sortOrder: 1,
+    tenantId: "dnha_academy",
+    updatedByUid,
+    createdAt: ts,
+    updatedAt: ts,
+    ...extra,
+  };
+}
+
+function validTeamMemberPayload(updatedByUid, extra = {}) {
+  const ts = new Date(Date.now() - 2000);
+  return {
+    sNo: "1",
+    teamMemberNumber: "3469",
+    teamMemberName: "Rochak Acharya",
+    contactNumber: "9799672431",
+    gender: "Male",
+    department: "HRD",
+    tenantId: "dnha_academy",
+    updatedByUid,
+    createdAt: ts,
+    updatedAt: ts,
+    ...extra,
+  };
+}
+
+test("Admin CRUD & live module-permission-gated reads for /bus_routes, /help_desk, /team_members, and /vehicles", async () => {
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  const aliceDb = getDb(
+    testEnv.authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+  );
+  const bobDb = getDb(
+    testEnv.authenticatedContext(BOB_UID, {
+      email: "bob@example.com",
+      email_verified: true,
+    })
+  );
+
+  // Admin writes records to all 4 collections
+  await assertSucceeds(
+    adminDb.collection("vehicles").doc("veh_0311").set(validVehiclePayload(ADMIN_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("bus_routes").doc("G_R1").set(validBusRoutePayload("G_R1", ADMIN_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("help_desk").doc("hd_sea_hawk").set(validHelpDeskPayload(ADMIN_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("team_members").doc("tm_3469").set(validTeamMemberPayload(ADMIN_UID))
+  );
+
+  // Alice and Bob initialize default-denied permission docs
+  await assertSucceeds(
+    aliceDb.collection("userPermissions").doc(ALICE_UID).set(validUserPermissionPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    bobDb.collection("userPermissions").doc(BOB_UID).set(validUserPermissionPayload(BOB_UID))
+  );
+
+  // With default-denied permissions, BOTH Alice and Bob are blocked from all 4 sensitive/module collections
+  await assertFails(aliceDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("bus_routes").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("help_desk").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("team_members").where("tenantId", "==", "dnha_academy").get());
+
+  // Non-admin cannot create/update/delete any module collection
+  await assertFails(
+    aliceDb.collection("bus_routes").doc("G_R99").set(validBusRoutePayload("G_R99", ALICE_UID))
+  );
+  await assertFails(
+    aliceDb.collection("help_desk").doc("hd_spoof").set(validHelpDeskPayload(ALICE_UID))
+  );
+  await assertFails(
+    aliceDb.collection("team_members").doc("tm_spoof").set(validTeamMemberPayload(ALICE_UID))
+  );
+
+  // Admin grants Alice all 3 module permissions + showName detail permission
+  await assertSucceeds(
+    adminDb.collection("userPermissions").doc(ALICE_UID).update({
+      modules: {
+        vehicleSearch: { view: true, search: true },
+        busRoutes: { view: true, search: true },
+        helpDesk: { view: true },
+        aiAssistant: { view: false },
+        teamMembers: { view: true, search: true },
+      },
+      showName: true,
+      updatedBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Permitted Alice can read with tenantId filter, NOT unfiltered list
+  await assertSucceeds(aliceDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get());
+  await assertSucceeds(aliceDb.collection("bus_routes").where("tenantId", "==", "dnha_academy").get());
+  await assertSucceeds(aliceDb.collection("help_desk").where("tenantId", "==", "dnha_academy").get());
+  await assertSucceeds(aliceDb.collection("team_members").where("tenantId", "==", "dnha_academy").get());
+
+  await assertFails(aliceDb.collection("bus_routes").get());
+  await assertFails(aliceDb.collection("help_desk").get());
+  await assertFails(aliceDb.collection("team_members").get());
+
+  // Bob remains completely blocked
+  await assertFails(bobDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(bobDb.collection("bus_routes").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(bobDb.collection("help_desk").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(bobDb.collection("team_members").where("tenantId", "==", "dnha_academy").get());
+
+  // Admin updates existing docs across all 3 new collections cleanly
+  await assertSucceeds(
+    adminDb.collection("bus_routes").doc("G_R1").update({
+      vehicleNumber: "0508",
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("help_desk").doc("hd_sea_hawk").update({
+      supervisorMobile: "+91 9811111111",
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("team_members").doc("tm_3469").update({
+      department: "IT",
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Disabled user accountStatus is blocked even if module view flags are true
+  await assertSucceeds(
+    adminDb.collection("userPermissions").doc(ALICE_UID).update({
+      accountStatus: "DISABLED",
+      updatedBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(aliceDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("bus_routes").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("help_desk").where("tenantId", "==", "dnha_academy").get());
+  await assertFails(aliceDb.collection("team_members").where("tenantId", "==", "dnha_academy").get());
+
+  // Admin deletes records cleanly
+  await assertSucceeds(adminDb.collection("bus_routes").doc("G_R1").delete());
+  await assertSucceeds(adminDb.collection("help_desk").doc("hd_sea_hawk").delete());
+  await assertSucceeds(adminDb.collection("team_members").doc("tm_3469").delete());
+});
+
+test("Rejects invalid schema / future timestamp / ghost fields on /bus_routes, /help_desk, /team_members", async () => {
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+
+  await assertFails(
+    adminDb.collection("bus_routes").doc("G_bad").set(
+      validBusRoutePayload("G_bad", ADMIN_UID, { shift: "Z" })
+    )
+  );
+  await assertFails(
+    adminDb.collection("help_desk").doc("hd_bad").set(
+      validHelpDeskPayload(ADMIN_UID, { ghost: true })
+    )
+  );
+  await assertFails(
+    adminDb.collection("team_members").doc("tm_bad").set(
+      validTeamMemberPayload(ADMIN_UID, { updatedAt: new Date(Date.now() + 60000) })
+    )
+  );
+});
+

@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.cloud.CloudSyncManager
 import com.example.data.local.BusRouteDataSeeder
 import com.example.data.model.BusRouteRecord
 import com.example.data.model.BusRouteValidationReport
@@ -18,12 +19,22 @@ import java.util.Locale
  * All old data is wiped clean and replaced with the authoritative PDF roster.
  * Provides complete administrative editing, validation, and real-time synchronization.
  */
-class BusRouteRepository {
+class BusRouteRepository(
+    private val cloudSyncManager: CloudSyncManager? = null
+) {
 
     companion object {
         // In-memory persistent state across ViewModels during app lifecycle
         private val _routesState = MutableStateFlow<List<BusRouteRecord>>(BusRouteDataSeeder.getAllRoutes())
         val routesState: StateFlow<List<BusRouteRecord>> = _routesState.asStateFlow()
+
+        fun applyCloudRoutes(cloudRoutes: List<BusRouteRecord>) {
+            _routesState.value = cloudRoutes.sortedWith(
+                compareBy<BusRouteRecord> { it.shift.code }
+                    .thenBy { it.routeNumber.lowercase(Locale.ROOT) }
+                    .thenBy { it.id }
+            )
+        }
     }
 
     /**
@@ -384,6 +395,127 @@ class BusRouteRepository {
      */
     fun resetToAuthoritativePdfRoster() {
         _routesState.value = BusRouteDataSeeder.getAllRoutes()
+    }
+
+    // =========================================================================
+    // CLOUD-SYNCHRONIZED ADMIN MUTATIONS (await Firestore before committing)
+    // =========================================================================
+
+    suspend fun updateRouteRemote(updatedRoute: BusRouteRecord): Result<Unit> {
+        val candidate = updatedRoute.copy(
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        if (cloudSyncManager != null) {
+            val res = cloudSyncManager.uploadBusRoute(candidate)
+            if (res.isFailure) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Cloud route update failed"))
+            }
+        }
+        updateRoute(candidate)
+        return Result.success(Unit)
+    }
+
+    suspend fun addRouteRemote(newRoute: BusRouteRecord): Result<Unit> {
+        val candidate = newRoute.copy(
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        val finalId = if (cloudSyncManager != null) {
+            val res = cloudSyncManager.uploadBusRoute(candidate)
+            if (res.isFailure) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Cloud route creation failed"))
+            }
+            res.getOrNull() ?: candidate.id
+        } else {
+            candidate.id
+        }
+        addRoute(candidate.copy(id = finalId))
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteRouteRemote(routeId: String): Result<Unit> {
+        if (cloudSyncManager != null) {
+            val res = cloudSyncManager.deleteBusRoute(routeId)
+            if (res.isFailure) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Cloud route deletion failed"))
+            }
+        }
+        deleteRoute(routeId)
+        return Result.success(Unit)
+    }
+
+    suspend fun updateStopRemote(routeId: String, updatedStop: BusStop): Result<Unit> {
+        val route = _routesState.value.find { it.id == routeId }
+            ?: return Result.failure(IllegalArgumentException("Route not found"))
+        val stops = route.stops.toMutableList()
+        val idx = stops.indexOfFirst { it.sequence == updatedStop.sequence }
+        if (idx == -1) return Result.failure(IllegalArgumentException("Stoppage not found"))
+        stops[idx] = updatedStop
+        val candidate = route.copy(
+            stops = stops,
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        return updateRouteRemote(candidate)
+    }
+
+    suspend fun addStopRemote(routeId: String, newStop: BusStop): Result<Unit> {
+        val route = _routesState.value.find { it.id == routeId }
+            ?: return Result.failure(IllegalArgumentException("Route not found"))
+        val stops = route.stops.toMutableList()
+        stops.add(newStop)
+        val resequenced = stops.mapIndexed { idx, s -> s.copy(sequence = idx + 1) }
+        val candidate = route.copy(
+            stops = resequenced,
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        return updateRouteRemote(candidate)
+    }
+
+    suspend fun deleteStopRemote(routeId: String, stopSequence: Int): Result<Unit> {
+        val route = _routesState.value.find { it.id == routeId }
+            ?: return Result.failure(IllegalArgumentException("Route not found"))
+        val stops = route.stops.filterNot { it.sequence == stopSequence }
+        val resequenced = stops.mapIndexed { idx, s -> s.copy(sequence = idx + 1) }
+        val candidate = route.copy(
+            stops = resequenced,
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        return updateRouteRemote(candidate)
+    }
+
+    suspend fun moveStopRemote(routeId: String, currentSeq: Int, moveUp: Boolean): Result<Unit> {
+        val route = _routesState.value.find { it.id == routeId }
+            ?: return Result.failure(IllegalArgumentException("Route not found"))
+        val stops = route.stops.toMutableList()
+        val index = stops.indexOfFirst { it.sequence == currentSeq }
+        if (index == -1) return Result.success(Unit)
+        val targetIndex = if (moveUp) index - 1 else index + 1
+        if (targetIndex !in stops.indices) return Result.success(Unit)
+        val item = stops.removeAt(index)
+        stops.add(targetIndex, item)
+        val resequenced = stops.mapIndexed { idx, s -> s.copy(sequence = idx + 1) }
+        val candidate = route.copy(
+            stops = resequenced,
+            isAdminModified = true,
+            lastModifiedAt = System.currentTimeMillis()
+        )
+        return updateRouteRemote(candidate)
+    }
+
+    suspend fun resetToAuthoritativePdfRosterRemote(): Result<Unit> {
+        val defaults = BusRouteDataSeeder.getAllRoutes()
+        if (cloudSyncManager != null) {
+            val res = cloudSyncManager.replaceAllBusRoutes(defaults)
+            if (res.isFailure) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Cloud reset failed"))
+            }
+        }
+        _routesState.value = defaults
+        return Result.success(Unit)
     }
 
     /**

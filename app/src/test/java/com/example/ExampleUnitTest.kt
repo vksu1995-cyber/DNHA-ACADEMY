@@ -283,5 +283,60 @@ class ExampleUnitTest {
         assertTrue(com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("onlyletters") != null)
         assertTrue(com.example.firebase.FirebaseAuthHelper.validatePasswordStrength("12345678") != null)
     }
+
+    @Test
+    fun testBusRouteCloudSnapshotApplicationPreservesRoutesAndLeadingZeros() {
+        val repo = BusRouteRepository()
+        repo.resetToAuthoritativePdfRoster()
+        val sampleRoute = repo.getAllActiveRoutes().first().copy(
+            id = "G_CLOUD_1",
+            vehicleNumber = "0042",
+            routeName = "CLOUD SYNCED SECTOR 14"
+        )
+        BusRouteRepository.applyCloudRoutes(listOf(sampleRoute))
+
+        val active = repo.getAllActiveRoutes()
+        assertEquals(1, active.size)
+        assertEquals("0042", active.first().vehicleNumber)
+        assertEquals("CLOUD SYNCED SECTOR 14", active.first().routeName)
+    }
+
+    @Test
+    fun testCloudDocIdAndSyncIndicatorStates() {
+        val record = com.example.data.model.VehicleRecord(
+            pageNumber = 1,
+            rawVehicleNumber = "0508",
+            normalizedVehicles = "0508",
+            teamMemberNumber = "101",
+            teamMemberName = "Vikas Kumar",
+            mobileNumber = "9876543210",
+            department = "IT",
+            cloudDocId = "p1_veh_0508_101"
+        )
+        assertEquals("p1_veh_0508_101", record.cloudDocId)
+
+        val contact = com.example.data.model.TransportHelpDeskContact(
+            companyName = "Sea Hawk",
+            cloudDocId = "hd_sea_hawk"
+        )
+        assertEquals("hd_sea_hawk", contact.cloudDocId)
+
+        val member = com.example.data.model.TeamMember(
+            sNo = "1",
+            teamMemberNumber = "3469",
+            teamMemberName = "Rochak Acharya",
+            contactNumber = "9799672431",
+            gender = "Male",
+            department = "HRD",
+            cloudDocId = "tm_3469"
+        )
+        assertEquals("tm_3469", member.cloudDocId)
+
+        assertEquals(
+            setOf("LIVE", "SYNCING", "OFFLINE", "ERROR"),
+            com.example.ui.viewmodel.SyncIndicatorState.entries.map { it.name }.toSet()
+        )
+    }
 }
+
 

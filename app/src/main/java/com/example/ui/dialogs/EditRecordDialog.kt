@@ -18,6 +18,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Numbers
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +43,7 @@ import com.example.data.model.VehicleRecord
 @Composable
 fun EditRecordDialog(
     initialRecord: VehicleRecord?,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (VehicleRecord) -> Unit
 ) {
@@ -194,6 +197,7 @@ fun EditRecordDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isSaving) return@Button
                     if (vehicleNumber.isBlank() || memberName.isBlank()) {
                         validationError = "Vehicle Number and Member Name cannot be empty"
                         return@Button
@@ -216,17 +220,29 @@ fun EditRecordDialog(
                     )
                     onSave(record)
                 },
+                enabled = !isSaving,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary
                 ),
                 modifier = Modifier.testTag("save_record_button")
             ) {
-                Text(if (isEditing) "Update" else "Save")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Syncing...")
+                } else {
+                    Text(if (isEditing) "Update" else "Save")
+                }
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSaving,
                 modifier = Modifier.testTag("cancel_edit_button")
             ) {
                 Text("Cancel")

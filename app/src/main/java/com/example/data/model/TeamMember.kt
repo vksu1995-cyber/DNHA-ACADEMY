@@ -23,5 +23,6 @@ data class TeamMember(
     val gender: String = "",
     val department: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val cloudDocId: String = ""
 )

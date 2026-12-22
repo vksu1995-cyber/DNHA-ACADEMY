@@ -24,12 +24,20 @@ enum class VehicleSearchMode {
     NAME
 }
 
+enum class SyncIndicatorState {
+    LIVE,
+    SYNCING,
+    OFFLINE,
+    ERROR
+}
+
 data class SearchUiState(
     val query: String = "",
     val searchMode: VehicleSearchMode = VehicleSearchMode.NUMBER,
     val isSearching: Boolean = false,
     val totalRecordsCount: Int = 0,
-    val syncStatus: String = "Connected (Real-Time Live)",
+    val syncStatus: String = "Connecting to Cloud Database...",
+    val syncIndicatorState: SyncIndicatorState = SyncIndicatorState.SYNCING,
     val isCloudConnected: Boolean = true,
     val lastSyncTime: Long = System.currentTimeMillis()
 )
@@ -85,7 +93,8 @@ class VehicleSearchViewModel(
                     is CloudSyncStatus.LiveConnected -> {
                         _searchState.update {
                             it.copy(
-                                syncStatus = "🟢 Real-Time Cloud Live (${status.count} records)",
+                                syncStatus = "Real-Time Cloud Live (${status.count} records)",
+                                syncIndicatorState = SyncIndicatorState.LIVE,
                                 isCloudConnected = true,
                                 lastSyncTime = status.lastSyncedAt
                             )
@@ -94,7 +103,8 @@ class VehicleSearchViewModel(
                     is CloudSyncStatus.Syncing -> {
                         _searchState.update {
                             it.copy(
-                                syncStatus = "🔄 Syncing Cloud Data...",
+                                syncStatus = "Syncing Cloud Data...",
+                                syncIndicatorState = SyncIndicatorState.SYNCING,
                                 isCloudConnected = true
                             )
                         }
@@ -102,7 +112,8 @@ class VehicleSearchViewModel(
                     is CloudSyncStatus.LocalOnly -> {
                         _searchState.update {
                             it.copy(
-                                syncStatus = "💾 Local Offline Cache",
+                                syncStatus = status.reason.ifBlank { "Offline (Cached Data)" },
+                                syncIndicatorState = SyncIndicatorState.OFFLINE,
                                 isCloudConnected = false
                             )
                         }
@@ -110,14 +121,18 @@ class VehicleSearchViewModel(
                     is CloudSyncStatus.Error -> {
                         _searchState.update {
                             it.copy(
-                                syncStatus = "⚠️ Offline: ${status.message.take(25)}...",
+                                syncStatus = "Sync Error: ${status.message.take(36)}",
+                                syncIndicatorState = SyncIndicatorState.ERROR,
                                 isCloudConnected = false
                             )
                         }
                     }
                     is CloudSyncStatus.Initializing -> {
                         _searchState.update {
-                            it.copy(syncStatus = "⏳ Connecting to Cloud Database...")
+                            it.copy(
+                                syncStatus = "Connecting to Cloud Database...",
+                                syncIndicatorState = SyncIndicatorState.SYNCING
+                            )
                         }
                     }
                 }
@@ -146,14 +161,31 @@ class VehicleSearchViewModel(
 
     fun triggerManualSync() {
         viewModelScope.launch {
-            _searchState.update { it.copy(syncStatus = "🔄 Syncing Cloud Database...") }
-            vehicleRepository.restartCloudSync()
-            kotlinx.coroutines.delay(400)
             _searchState.update {
                 it.copy(
-                    syncStatus = "🟢 Real-Time Cloud Live",
-                    lastSyncTime = System.currentTimeMillis()
+                    syncStatus = "Syncing Cloud Database...",
+                    syncIndicatorState = SyncIndicatorState.SYNCING
                 )
+            }
+            val result = vehicleRepository.verifyManualSync()
+            result.onSuccess { count ->
+                _searchState.update {
+                    it.copy(
+                        syncStatus = "Real-Time Cloud Live ($count records)",
+                        syncIndicatorState = SyncIndicatorState.LIVE,
+                        isCloudConnected = true,
+                        lastSyncTime = System.currentTimeMillis()
+                    )
+                }
+            }.onFailure { err ->
+                val isOffline = err.message?.contains("offline", ignoreCase = true) == true
+                _searchState.update {
+                    it.copy(
+                        syncStatus = if (isOffline) "Offline (Cached Data)" else "Sync Error: ${err.message?.take(30) ?: "Retry"}",
+                        syncIndicatorState = if (isOffline) SyncIndicatorState.OFFLINE else SyncIndicatorState.ERROR,
+                        isCloudConnected = false
+                    )
+                }
             }
         }
     }

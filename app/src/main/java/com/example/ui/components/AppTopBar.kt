@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import com.example.ui.theme.SuccessGreen
 fun AppTopBar(
     user: UserAccount?,
     syncStatus: String,
+    syncIndicatorColor: Color = SuccessGreen,
     onMenuClick: (() -> Unit)? = null,
     onSyncClick: () -> Unit = {},
     onHelpClick: () -> Unit = {},
@@ -61,12 +63,13 @@ fun AppTopBar(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 navigationIcon = {
                     if (onMenuClick != null && showHamburger) {
                         IconButton(
                             onClick = onMenuClick,
                             modifier = Modifier
-                                .size(if (isNarrow) 38.dp else 44.dp)
+                                .size(48.dp)
                                 .testTag("hamburger_menu_button")
                         ) {
                             Icon(
@@ -134,13 +137,12 @@ fun AppTopBar(
                     }
                 },
                 actions = {
-                    val actionButtonSize = if (isNarrow) 36.dp else 42.dp
                     val iconSize = if (isNarrow) 18.dp else 20.dp
 
                     IconButton(
                         onClick = onHelpClick,
                         modifier = Modifier
-                            .size(actionButtonSize)
+                            .size(48.dp)
                             .testTag("app_help_button")
                     ) {
                         Icon(
@@ -153,7 +155,7 @@ fun AppTopBar(
                     IconButton(
                         onClick = onSyncClick,
                         modifier = Modifier
-                            .size(actionButtonSize)
+                            .size(48.dp)
                             .testTag("sync_button")
                     ) {
                         Icon(
@@ -166,7 +168,7 @@ fun AppTopBar(
                     IconButton(
                         onClick = onLogoutClick,
                         modifier = Modifier
-                            .size(actionButtonSize)
+                            .size(48.dp)
                             .testTag("logout_button")
                     ) {
                         Icon(
@@ -194,7 +196,7 @@ fun AppTopBar(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(SuccessGreen)
+                        .background(syncIndicatorColor)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(

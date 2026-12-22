@@ -1,6 +1,7 @@
 package com.example.ui.dialogs
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +57,7 @@ import com.example.ui.theme.LocalAppThemeExtras
 @Composable
 fun AddEditTeamMemberDialog(
     initialMember: TeamMember?,
+    isSaving: Boolean = false,
     onDismissRequest: () -> Unit,
     onSave: (TeamMember) -> Unit
 ) {
@@ -70,7 +73,7 @@ fun AddEditTeamMemberDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Dialog(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (!isSaving) onDismissRequest() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Card(
@@ -135,6 +138,7 @@ fun AddEditTeamMemberDialog(
 
                         IconButton(
                             onClick = onDismissRequest,
+                            enabled = !isSaving,
                             modifier = Modifier.testTag("close_team_member_dialog")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
@@ -227,6 +231,7 @@ fun AddEditTeamMemberDialog(
                                         .background(
                                             if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
                                         )
+                                        .clickable(enabled = !isSaving) { gender = g }
                                         .padding(vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -260,6 +265,7 @@ fun AddEditTeamMemberDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismissRequest,
+                            enabled = !isSaving,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Cancel")
@@ -278,15 +284,27 @@ fun AddEditTeamMemberDialog(
                                     teamMemberName = teamMemberName.trim(),
                                     contactNumber = contactNumber.trim(),
                                     gender = gender.trim(),
-                                    department = department.trim()
+                                    department = department.trim(),
+                                    cloudDocId = initialMember?.cloudDocId ?: ""
                                 )
                                 onSave(updated)
                             },
+                            enabled = !isSaving,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("save_team_member_button")
                         ) {
-                            Text(if (isEdit) "Update" else "Add")
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Syncing...")
+                            } else {
+                                Text(if (isEdit) "Update" else "Add")
+                            }
                         }
                     }
                 }

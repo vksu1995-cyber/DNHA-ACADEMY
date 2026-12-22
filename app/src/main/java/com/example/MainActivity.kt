@@ -58,11 +58,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val database = AppDatabase.getInstance(applicationContext)
-        val cloudSyncManager = CloudSyncManager(
-            context = applicationContext,
-            vehicleDao = database.vehicleDao(),
-            userDao = database.userDao()
-        )
+        val cloudSyncManager = DNHAApp.getCloudSyncManager(applicationContext)
         val vehicleRepository = VehicleRepository(
             vehicleDao = database.vehicleDao(),
             cloudSyncManager = cloudSyncManager,

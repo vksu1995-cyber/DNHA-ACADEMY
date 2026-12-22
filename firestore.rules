@@ -50,6 +50,44 @@ service cloud.firestore {
         );
     }
 
+    function hasUserPermissionDoc() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/userPermissions/$(request.auth.uid));
+    }
+
+    function userPermData() {
+      return get(/databases/$(database)/documents/userPermissions/$(request.auth.uid)).data;
+    }
+
+    function isActivePermissionUser() {
+      return hasUserPermissionDoc() &&
+        userPermData().accountStatus == 'ACTIVE';
+    }
+
+    function hasBusRoutesPermission() {
+      return isActivePermissionUser() &&
+        userPermData().modules.busRoutes.view == true;
+    }
+
+    function hasHelpDeskPermission() {
+      return isActivePermissionUser() &&
+        userPermData().modules.helpDesk.view == true;
+    }
+
+    function hasTeamMembersPermission() {
+      return isActivePermissionUser() &&
+        userPermData().modules.teamMembers.view == true;
+    }
+
+    function hasVehicleDetailsPermission() {
+      return isActivePermissionUser() && (
+        userPermData().showName == true ||
+        userPermData().showMemberNo == true ||
+        userPermData().showMobile == true ||
+        userPermData().showDepartment == true
+      );
+    }
+
     // -------------------------------------------------------------------------
     // Entity Schema Validation Helpers
     // -------------------------------------------------------------------------
@@ -175,6 +213,70 @@ service cloud.firestore {
         data.showDepartment is bool &&
         data.showHelpMenu is bool &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBusRoute(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.shift in ['A', 'B', 'C', 'G'] &&
+        data.routeNumber is string && data.routeNumber.size() >= 1 && data.routeNumber.size() <= 80 &&
+        data.routeName is string && data.routeName.size() <= 180 &&
+        data.stops is list && data.stops.size() <= 150 &&
+        data.vehicleCapacity is string && data.vehicleCapacity.size() <= 40 &&
+        data.vehicleNumber is string && data.vehicleNumber.size() <= 80 &&
+        data.transportName is string && data.transportName.size() <= 100 &&
+        data.transportCategory is string && data.transportCategory.size() <= 60 &&
+        data.driverSupervisorName is string && data.driverSupervisorName.size() <= 100 &&
+        data.driverSupervisorNumber is string && data.driverSupervisorNumber.size() <= 60 &&
+        data.driverName is string && data.driverName.size() <= 100 &&
+        data.driverContact is string && data.driverContact.size() <= 60 &&
+        data.supervisorName is string && data.supervisorName.size() <= 100 &&
+        data.supervisorContact is string && data.supervisorContact.size() <= 60 &&
+        data.coordinatorName is string && data.coordinatorName.size() <= 100 &&
+        data.coordinatorContact is string && data.coordinatorContact.size() <= 60 &&
+        data.destination is string && data.destination.size() <= 100 &&
+        data.destinationTime is string && data.destinationTime.size() <= 60 &&
+        data.destinationRawTime is string && data.destinationRawTime.size() <= 60 &&
+        data.sourceDocument is string && data.sourceDocument.size() <= 150 &&
+        data.sourcePage is int && data.sourcePage >= 0 && data.sourcePage <= 500 &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 60 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.isAlternativeRoster is bool &&
+        data.isAdminModified is bool &&
+        data.tenantId == 'dnha_academy' &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHelpDeskContact(data) {
+      return data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        data.supervisorName is string && data.supervisorName.size() <= 100 &&
+        data.supervisorMobile is string && data.supervisorMobile.size() <= 60 &&
+        data.officeMobile is string && data.officeMobile.size() <= 60 &&
+        data.officeInchargeName is string && data.officeInchargeName.size() <= 100 &&
+        data.officeInchargeMobile is string && data.officeInchargeMobile.size() <= 60 &&
+        data.additionalContactType is string && data.additionalContactType.size() <= 80 &&
+        data.additionalContactName is string && data.additionalContactName.size() <= 100 &&
+        data.additionalContactMobile is string && data.additionalContactMobile.size() <= 60 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.tenantId == 'dnha_academy' &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTeamMember(data) {
+      return data.sNo is string && data.sNo.size() <= 20 &&
+        data.teamMemberNumber is string && data.teamMemberNumber.size() <= 40 &&
+        data.teamMemberName is string && data.teamMemberName.size() >= 1 && data.teamMemberName.size() <= 120 &&
+        data.contactNumber is string && data.contactNumber.size() <= 60 &&
+        data.gender is string && data.gender.size() <= 20 &&
+        data.department is string && data.department.size() <= 80 &&
+        data.tenantId == 'dnha_academy' &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -330,11 +432,16 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // /vehicles/{vehicleId}: Full employee + vehicle PII register (Admin ONLY)
+    // /vehicles/{vehicleId}: Full employee + vehicle PII register
     // -------------------------------------------------------------------------
     match /vehicles/{vehicleId} {
-      allow get: if isAdmin() && isValidId(vehicleId);
-      allow list: if isAdmin();
+      allow get: if isValidId(vehicleId) && (
+        isAdmin() ||
+        (hasVehicleDetailsPermission() && existing().tenantId == 'dnha_academy')
+      );
+      allow list: if isAdmin() || (
+        hasVehicleDetailsPermission() && existing().tenantId == 'dnha_academy'
+      );
 
       allow create: if isAdmin() &&
         isValidId(vehicleId) &&
@@ -408,6 +515,146 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidId(vehicleId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /bus_routes/{routeId}: Live-synced Bus Routes & Stoppages
+    // -------------------------------------------------------------------------
+    match /bus_routes/{routeId} {
+      allow get: if isValidId(routeId) && (
+        isAdmin() ||
+        (hasBusRoutesPermission() && existing().tenantId == 'dnha_academy')
+      );
+      allow list: if isAdmin() || (
+        hasBusRoutesPermission() && existing().tenantId == 'dnha_academy'
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(routeId) &&
+        isValidBusRoute(incoming()) &&
+        incoming().id == routeId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'id', 'shift', 'routeNumber', 'routeName', 'stops',
+          'vehicleCapacity', 'vehicleNumber', 'transportName', 'transportCategory',
+          'driverSupervisorName', 'driverSupervisorNumber', 'driverName', 'driverContact',
+          'supervisorName', 'supervisorContact', 'coordinatorName', 'coordinatorContact',
+          'destination', 'destinationTime', 'destinationRawTime', 'sourceDocument',
+          'sourcePage', 'effectiveDate', 'notes', 'isAlternativeRoster', 'isAdminModified',
+          'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'id', 'shift', 'routeNumber', 'routeName', 'stops',
+          'vehicleCapacity', 'vehicleNumber', 'transportName', 'transportCategory',
+          'driverSupervisorName', 'driverSupervisorNumber', 'driverName', 'driverContact',
+          'supervisorName', 'supervisorContact', 'coordinatorName', 'coordinatorContact',
+          'destination', 'destinationTime', 'destinationRawTime', 'sourceDocument',
+          'sourcePage', 'effectiveDate', 'notes', 'isAlternativeRoster', 'isAdminModified',
+          'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(routeId) &&
+        isValidBusRoute(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'shift', 'routeNumber', 'routeName', 'stops',
+          'vehicleCapacity', 'vehicleNumber', 'transportName', 'transportCategory',
+          'driverSupervisorName', 'driverSupervisorNumber', 'driverName', 'driverContact',
+          'supervisorName', 'supervisorContact', 'coordinatorName', 'coordinatorContact',
+          'destination', 'destinationTime', 'destinationRawTime', 'sourceDocument',
+          'sourcePage', 'effectiveDate', 'notes', 'isAlternativeRoster', 'isAdminModified',
+          'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(routeId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /help_desk/{contactId}: Live-synced Transport Help Desk Contacts
+    // -------------------------------------------------------------------------
+    match /help_desk/{contactId} {
+      allow get: if isValidId(contactId) && (
+        isAdmin() ||
+        (hasHelpDeskPermission() && existing().tenantId == 'dnha_academy')
+      );
+      allow list: if isAdmin() || (
+        hasHelpDeskPermission() && existing().tenantId == 'dnha_academy'
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(contactId) &&
+        isValidHelpDeskContact(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'companyName', 'supervisorName', 'supervisorMobile', 'officeMobile',
+          'officeInchargeName', 'officeInchargeMobile', 'additionalContactType',
+          'additionalContactName', 'additionalContactMobile', 'notes', 'sortOrder',
+          'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'companyName', 'supervisorName', 'supervisorMobile', 'officeMobile',
+          'officeInchargeName', 'officeInchargeMobile', 'additionalContactType',
+          'additionalContactName', 'additionalContactMobile', 'notes', 'sortOrder',
+          'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(contactId) &&
+        isValidHelpDeskContact(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'supervisorName', 'supervisorMobile', 'officeMobile',
+          'officeInchargeName', 'officeInchargeMobile', 'additionalContactType',
+          'additionalContactName', 'additionalContactMobile', 'notes', 'sortOrder',
+          'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(contactId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /team_members/{memberId}: Live-synced All Team Members Directory
+    // -------------------------------------------------------------------------
+    match /team_members/{memberId} {
+      allow get: if isValidId(memberId) && (
+        isAdmin() ||
+        (hasTeamMembersPermission() && existing().tenantId == 'dnha_academy')
+      );
+      allow list: if isAdmin() || (
+        hasTeamMembersPermission() && existing().tenantId == 'dnha_academy'
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(memberId) &&
+        isValidTeamMember(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'sNo', 'teamMemberNumber', 'teamMemberName', 'contactNumber',
+          'gender', 'department', 'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'sNo', 'teamMemberNumber', 'teamMemberName', 'contactNumber',
+          'gender', 'department', 'tenantId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(memberId) &&
+        isValidTeamMember(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sNo', 'teamMemberNumber', 'teamMemberName', 'contactNumber',
+          'gender', 'department', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(memberId);
     }
   }
 }

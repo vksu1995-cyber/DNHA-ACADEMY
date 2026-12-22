@@ -73,6 +73,10 @@ class VehicleRepository(
         cloudSyncManager?.startRealtimeListeners()
     }
 
+    suspend fun verifyManualSync(): Result<Int> = withContext(Dispatchers.IO) {
+        cloudSyncManager?.verifyServerSync() ?: Result.success(vehicleDao.getRecordCount())
+    }
+
     /**
      * Parses content into preview rows for live table display before importing.
      */
@@ -270,7 +274,7 @@ class VehicleRepository(
             val label = rec.vehicleLabel.ifBlank {
                 VehicleNormalizer.extractVehicleLabel(rec.rawVehicleNumber)
             }
-            MasterDatasetValidator.annotateReviewFlags(
+            val annotated = MasterDatasetValidator.annotateReviewFlags(
                 rec.copy(
                     id = 0,
                     normalizedVehicles = normalized,
@@ -278,6 +282,10 @@ class VehicleRepository(
                     sourceFileName = sourceFileName
                 )
             )
+            val resolvedDocId = annotated.cloudDocId.ifBlank {
+                cloudSyncManager?.resolveVehicleDocId(annotated) ?: ""
+            }
+            annotated.copy(cloudDocId = resolvedDocId)
         }
 
         val previousRecords = vehicleDao.getAllRecords()
@@ -355,8 +363,24 @@ class VehicleRepository(
                 )
             )
 
-            // Replace Cloud Firestore collection cleanly (without failing local commit if offline)
-            cloudSyncManager?.replaceAllCloudRecords(preparedStaging)
+            // Await Cloud Firestore replacement if cloud sync is active; rollback local changes if cloud write fails
+            if (cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.replaceAllCloudRecords(preparedStaging)
+                if (cloudResult.isFailure) {
+                    val rollbackDb = appDatabase
+                    if (rollbackDb != null) {
+                        rollbackDb.withTransaction {
+                            vehicleDao.deleteAllRecords()
+                            if (previousRecords.isNotEmpty()) vehicleDao.insertRecords(previousRecords)
+                        }
+                    } else {
+                        vehicleDao.deleteAllRecords()
+                        if (previousRecords.isNotEmpty()) vehicleDao.insertRecords(previousRecords)
+                    }
+                    throw cloudResult.exceptionOrNull()
+                        ?: IllegalStateException("Cloud database sync failed during master replacement")
+                }
+            }
 
             Result.success(
                 ReplacementCompletionReport(
@@ -419,36 +443,54 @@ class VehicleRepository(
                 )
             }
 
+            val previousForRollback = vehicleDao.getAllRecords()
+            val preparedRestored = restoredRecords.map { rec ->
+                val resolvedId = rec.cloudDocId.ifBlank {
+                    cloudSyncManager?.resolveVehicleDocId(rec) ?: ""
+                }
+                rec.copy(cloudDocId = resolvedId)
+            }
+
+            if (cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.replaceAllCloudRecords(preparedRestored)
+                if (cloudResult.isFailure) {
+                    return@withContext Result.failure(
+                        cloudResult.exceptionOrNull()
+                            ?: IllegalStateException("Cloud database restore failed")
+                    )
+                }
+            }
+
             val db = appDatabase
             if (db != null) {
                 db.withTransaction {
                     vehicleDao.deleteAllRecords()
-                    if (restoredRecords.isNotEmpty()) {
-                        vehicleDao.insertRecords(restoredRecords)
+                    if (preparedRestored.isNotEmpty()) {
+                        vehicleDao.insertRecords(preparedRestored)
                     }
                     val count = vehicleDao.getRecordCount()
-                    if (count != restoredRecords.size) {
-                        throw IllegalStateException("Restore verification failed: expected ${restoredRecords.size}, got $count")
+                    if (count != preparedRestored.size) {
+                        throw IllegalStateException("Restore verification failed: expected ${preparedRestored.size}, got $count")
                     }
                 }
             } else {
                 vehicleDao.deleteAllRecords()
-                if (restoredRecords.isNotEmpty()) {
-                    vehicleDao.insertRecords(restoredRecords)
+                if (preparedRestored.isNotEmpty()) {
+                    vehicleDao.insertRecords(preparedRestored)
                 }
             }
 
             val validation = MasterDatasetValidator.validateStagingDataset(
-                records = restoredRecords,
+                records = preparedRestored,
                 sourceFileName = backup.sourceLabel
             )
             dao.insertImportHistory(
                 DatasetImportHistory(
                     sourceFileName = backup.sourceLabel,
                     operationType = "RESTORE",
-                    totalExtracted = restoredRecords.size,
-                    totalImported = restoredRecords.size,
-                    verifiedCount = restoredRecords.size,
+                    totalExtracted = preparedRestored.size,
+                    totalImported = preparedRestored.size,
+                    verifiedCount = preparedRestored.size,
                     incompleteCount = validation.incompleteRecords.size,
                     duplicateCount = validation.duplicateRecordsTotalMatches,
                     reviewRequiredCount = validation.manualReviewRecords.size,
@@ -458,12 +500,11 @@ class VehicleRepository(
                     pageCoverage = validation.pageCoverageSummary,
                     backupId = backup.id,
                     status = "COMPLETED",
-                    notes = "Restored ${restoredRecords.size} records from Backup #${backup.id}."
+                    notes = "Restored ${preparedRestored.size} records from Backup #${backup.id} (previous ${previousForRollback.size})."
                 )
             )
 
-            cloudSyncManager?.replaceAllCloudRecords(restoredRecords)
-            Result.success(restoredRecords.size)
+            Result.success(preparedRestored.size)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -488,8 +529,19 @@ class VehicleRepository(
                     vehicleLabel = label
                 )
             )
-            val id = vehicleDao.insertRecord(toInsert)
-            cloudSyncManager?.uploadRecord(toInsert.copy(id = id))
+            val resolvedDocId = if (cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.uploadRecord(toInsert)
+                if (cloudResult.isFailure) {
+                    return@withContext Result.failure(
+                        cloudResult.exceptionOrNull()
+                            ?: IllegalStateException("Failed to save vehicle record to Cloud Database")
+                    )
+                }
+                cloudResult.getOrNull() ?: toInsert.cloudDocId
+            } else {
+                toInsert.cloudDocId
+            }
+            val id = vehicleDao.insertRecord(toInsert.copy(cloudDocId = resolvedDocId))
             Result.success(id)
         } catch (e: Exception) {
             Result.failure(e)
@@ -503,8 +555,19 @@ class VehicleRepository(
             val updated = MasterDatasetValidator.annotateReviewFlags(
                 record.copy(normalizedVehicles = normalized, vehicleLabel = label)
             )
-            vehicleDao.updateRecord(updated)
-            cloudSyncManager?.uploadRecord(updated)
+            val resolvedDocId = if (cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.uploadRecord(updated)
+                if (cloudResult.isFailure) {
+                    return@withContext Result.failure(
+                        cloudResult.exceptionOrNull()
+                            ?: IllegalStateException("Failed to update vehicle record in Cloud Database")
+                    )
+                }
+                cloudResult.getOrNull() ?: updated.cloudDocId
+            } else {
+                updated.cloudDocId
+            }
+            vehicleDao.updateRecord(updated.copy(cloudDocId = resolvedDocId))
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -513,8 +576,16 @@ class VehicleRepository(
 
     suspend fun deleteRecord(record: VehicleRecord): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            if (cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.deleteRecord(record)
+                if (cloudResult.isFailure) {
+                    return@withContext Result.failure(
+                        cloudResult.exceptionOrNull()
+                            ?: IllegalStateException("Failed to delete vehicle record from Cloud Database")
+                    )
+                }
+            }
             vehicleDao.deleteRecord(record)
-            cloudSyncManager?.deleteRecord(record)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -524,10 +595,16 @@ class VehicleRepository(
     suspend fun deleteRecordById(id: Long): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val record = vehicleDao.getRecordById(id)
-            vehicleDao.deleteRecordById(id)
-            if (record != null) {
-                cloudSyncManager?.deleteRecord(record)
+            if (record != null && cloudSyncManager != null) {
+                val cloudResult = cloudSyncManager.deleteRecord(record)
+                if (cloudResult.isFailure) {
+                    return@withContext Result.failure(
+                        cloudResult.exceptionOrNull()
+                            ?: IllegalStateException("Failed to delete vehicle record from Cloud Database")
+                    )
+                }
             }
+            vehicleDao.deleteRecordById(id)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -570,7 +647,7 @@ class VehicleRepository(
 
                 if (duplicate != null) {
                     if (updateDuplicates) {
-                        val updatedRecord = MasterDatasetValidator.annotateReviewFlags(
+                        val baseUpdated = MasterDatasetValidator.annotateReviewFlags(
                             duplicate.copy(
                                 mobileNumber = record.mobileNumber.ifBlank { duplicate.mobileNumber },
                                 department = record.department.ifBlank { duplicate.department },
@@ -581,6 +658,10 @@ class VehicleRepository(
                                 sourceFileName = record.sourceFileName.ifBlank { duplicate.sourceFileName }
                             )
                         )
+                        val docId = baseUpdated.cloudDocId.ifBlank {
+                            cloudSyncManager?.resolveVehicleDocId(baseUpdated) ?: ""
+                        }
+                        val updatedRecord = baseUpdated.copy(cloudDocId = docId)
                         vehicleDao.updateRecord(updatedRecord)
                         validRecordsToCloud.add(updatedRecord)
                         updated++
@@ -600,20 +681,27 @@ class VehicleRepository(
                         record.vehicleLabel
                     }
 
-                    val newRecord = MasterDatasetValidator.annotateReviewFlags(
+                    val baseNew = MasterDatasetValidator.annotateReviewFlags(
                         record.copy(
                             normalizedVehicles = normalized,
                             vehicleLabel = label
                         )
                     )
+                    val docId = baseNew.cloudDocId.ifBlank {
+                        cloudSyncManager?.resolveVehicleDocId(baseNew) ?: ""
+                    }
+                    val newRecord = baseNew.copy(cloudDocId = docId)
                     val insertedId = vehicleDao.insertRecord(newRecord)
                     validRecordsToCloud.add(newRecord.copy(id = insertedId))
                     added++
                 }
             }
 
-            if (validRecordsToCloud.isNotEmpty()) {
-                cloudSyncManager?.batchUploadRecords(validRecordsToCloud)
+            if (validRecordsToCloud.isNotEmpty() && cloudSyncManager != null) {
+                val batchRes = cloudSyncManager.batchUploadRecords(validRecordsToCloud)
+                if (batchRes.isFailure) {
+                    warnings.add("Cloud broadcast warning: ${batchRes.exceptionOrNull()?.message ?: "Offline"}")
+                }
             }
 
             ImportSummary(

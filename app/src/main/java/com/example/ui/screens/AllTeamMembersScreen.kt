@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -93,30 +94,38 @@ fun AllTeamMembersScreen(
     if (showAddEditDialog) {
         AddEditTeamMemberDialog(
             initialMember = memberToEdit,
+            isSaving = uiState.isSaving,
             onDismissRequest = {
-                showAddEditDialog = false
-                memberToEdit = null
+                if (!uiState.isSaving) {
+                    showAddEditDialog = false
+                    memberToEdit = null
+                }
             },
             onSave = { member ->
-                if (memberToEdit != null) {
-                    viewModel.updateTeamMember(member)
-                } else {
-                    viewModel.addTeamMember(member)
+                val closeOnSuccess = {
+                    showAddEditDialog = false
+                    memberToEdit = null
                 }
-                showAddEditDialog = false
-                memberToEdit = null
+                if (memberToEdit != null) {
+                    viewModel.updateTeamMember(member, onSuccess = closeOnSuccess)
+                } else {
+                    viewModel.addTeamMember(member, onSuccess = closeOnSuccess)
+                }
             }
         )
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (isAdmin) {
                 FloatingActionButton(
                     onClick = {
-                        memberToEdit = null
-                        showAddEditDialog = true
+                        if (!uiState.isSaving) {
+                            memberToEdit = null
+                            showAddEditDialog = true
+                        }
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -152,16 +161,15 @@ fun AllTeamMembersScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (onBack != null) {
                                 IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = onBack
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = "Back",
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(4.dp))
                             }
                             Box(
                                 modifier = Modifier

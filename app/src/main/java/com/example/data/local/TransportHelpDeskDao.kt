@@ -33,6 +33,12 @@ interface TransportHelpDeskDao {
     @Delete
     suspend fun deleteContact(contact: TransportHelpDeskContact)
 
+    @Query("SELECT * FROM transport_help_desk WHERE cloudDocId = :cloudDocId LIMIT 1")
+    suspend fun getByCloudDocId(cloudDocId: String): TransportHelpDeskContact?
+
+    @Query("DELETE FROM transport_help_desk WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query("DELETE FROM transport_help_desk WHERE id = :id")
     suspend fun deleteById(id: Long)
 

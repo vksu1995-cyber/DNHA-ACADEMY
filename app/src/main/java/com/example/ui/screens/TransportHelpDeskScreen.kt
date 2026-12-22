@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +55,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -124,11 +126,12 @@ fun TransportHelpDeskScreen(
     val listState = rememberLazyListState()
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (isAdmin) {
                 FloatingActionButton(
-                    onClick = { viewModel.startCreateNewContact() },
+                    onClick = { if (!uiState.isSaving) viewModel.startCreateNewContact() },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.testTag("fab_add_transport_contact")
@@ -174,9 +177,7 @@ fun TransportHelpDeskScreen(
                             if (onBack != null) {
                                 IconButton(
                                     onClick = onBack,
-                                    modifier = Modifier
-                                        .size(if (isNarrow) 28.dp else 34.dp)
-                                        .testTag("helpdesk_back_button")
+                                    modifier = Modifier.testTag("helpdesk_back_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -185,7 +186,6 @@ fun TransportHelpDeskScreen(
                                         modifier = Modifier.size(if (isNarrow) 18.dp else 20.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(2.dp))
                             }
 
                             Box(
@@ -228,10 +228,9 @@ fun TransportHelpDeskScreen(
 
                             if (isAdmin) {
                                 IconButton(
-                                    onClick = { viewModel.resetToDefaults() },
-                                    modifier = Modifier
-                                        .size(if (isNarrow) 28.dp else 34.dp)
-                                        .testTag("helpdesk_reset_button")
+                                    onClick = { if (!uiState.isSaving) viewModel.resetToDefaults() },
+                                    enabled = !uiState.isSaving,
+                                    modifier = Modifier.testTag("helpdesk_reset_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
@@ -270,8 +269,7 @@ fun TransportHelpDeskScreen(
                             trailingIcon = {
                                 if (uiState.searchQuery.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { viewModel.clearSearchQuery() },
-                                        modifier = Modifier.size(if (isNarrow) 28.dp else 32.dp)
+                                        onClick = { viewModel.clearSearchQuery() }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Clear,
@@ -360,7 +358,8 @@ fun TransportHelpDeskScreen(
         AddEditContactDialog(
             contact = uiState.editingContact!!,
             isNew = uiState.isCreatingNew,
-            onDismiss = { viewModel.dismissEditDialog() },
+            isSaving = uiState.isSaving,
+            onDismiss = { if (!uiState.isSaving) viewModel.dismissEditDialog() },
             onSave = { updatedContact -> viewModel.saveContact(updatedContact) }
         )
     }
@@ -368,7 +367,7 @@ fun TransportHelpDeskScreen(
     // Delete Confirmation Dialog
     if (uiState.contactToDelete != null) {
         AlertDialog(
-            onDismissRequest = { viewModel.dismissDeleteDialog() },
+            onDismissRequest = { if (!uiState.isSaving) viewModel.dismissDeleteDialog() },
             title = { Text("Delete Transport Contact") },
             text = {
                 Text("Are you sure you want to delete '${uiState.contactToDelete?.companyName}'? This will remove it from the Transport Help Desk.")
@@ -376,14 +375,28 @@ fun TransportHelpDeskScreen(
             confirmButton = {
                 Button(
                     onClick = { viewModel.confirmDeleteContact() },
+                    enabled = !uiState.isSaving,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_delete_contact_button")
                 ) {
-                    Text("Delete")
+                    if (uiState.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Syncing...")
+                    } else {
+                        Text("Delete")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissDeleteDialog() }) {
+                TextButton(
+                    onClick = { viewModel.dismissDeleteDialog() },
+                    enabled = !uiState.isSaving
+                ) {
                     Text("Cancel")
                 }
             }
@@ -448,9 +461,7 @@ fun TransportContactCard(
                     Row {
                         IconButton(
                             onClick = onEdit,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("edit_contact_${contact.id}")
+                            modifier = Modifier.testTag("edit_contact_${contact.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Edit,
@@ -461,9 +472,7 @@ fun TransportContactCard(
                         }
                         IconButton(
                             onClick = onDelete,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("delete_contact_${contact.id}")
+                            modifier = Modifier.testTag("delete_contact_${contact.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -646,6 +655,7 @@ fun ContactPersonSection(
 fun AddEditContactDialog(
     contact: TransportHelpDeskContact,
     isNew: Boolean,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (TransportHelpDeskContact) -> Unit
 ) {
@@ -661,7 +671,7 @@ fun AddEditContactDialog(
     var notes by remember { mutableStateOf(contact.notes) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = {
             Text(
                 text = if (isNew) "Add Transport Company" else "Edit Transport Contact",
@@ -822,14 +832,24 @@ fun AddEditContactDialog(
                         )
                     )
                 },
-                enabled = companyName.isNotBlank(),
+                enabled = !isSaving && companyName.isNotBlank(),
                 modifier = Modifier.testTag("save_contact_dialog_button")
             ) {
-                Text("Save Changes")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Syncing...")
+                } else {
+                    Text("Save Changes")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
                 Text("Cancel")
             }
         }

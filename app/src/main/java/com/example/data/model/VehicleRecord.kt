@@ -29,5 +29,6 @@ data class VehicleRecord(
     val needsReview: Boolean = false,
     val reviewNotes: String = "",
     val sourceFileName: String = "TMS VEH VIKAS 1.pdf",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val cloudDocId: String = ""
 )

@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.DNHAApp
+import com.example.data.cloud.CloudSyncManager
 import com.example.data.local.AppDatabase
 import com.example.data.model.TransportHelpDeskContact
 import com.example.data.repository.TransportHelpDeskRepository
@@ -24,13 +26,15 @@ data class TransportHelpDeskUiState(
     val contactToDelete: TransportHelpDeskContact? = null,
     val actionMessage: String? = null,
     val errorMessage: String? = null,
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    val isSaving: Boolean = false
 )
 
 class TransportHelpDeskViewModel(
     application: Application,
     private val repository: TransportHelpDeskRepository = TransportHelpDeskRepository(
-        AppDatabase.getInstance(application).transportHelpDeskDao()
+        AppDatabase.getInstance(application).transportHelpDeskDao(),
+        DNHAApp.getCloudSyncManager(application)
     )
 ) : AndroidViewModel(application) {
 
@@ -115,6 +119,7 @@ class TransportHelpDeskViewModel(
     }
 
     fun dismissEditDialog() {
+        if (_uiState.value.isSaving) return
         _uiState.update {
             it.copy(
                 isCreatingNew = false,
@@ -124,24 +129,28 @@ class TransportHelpDeskViewModel(
     }
 
     fun saveContact(contact: TransportHelpDeskContact) {
+        if (_uiState.value.isSaving) return
         viewModelScope.launch {
             if (contact.companyName.isBlank()) {
                 _uiState.update { it.copy(errorMessage = "Company name cannot be blank") }
                 return@launch
             }
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = repository.saveContact(contact)
             if (result.isSuccess) {
                 _uiState.update {
                     it.copy(
+                        isSaving = false,
                         editingContact = null,
                         isCreatingNew = false,
-                        actionMessage = "Saved contact for '${contact.companyName}'."
+                        actionMessage = "Saved & synced contact for '${contact.companyName}'."
                     )
                 }
             } else {
                 _uiState.update {
                     it.copy(
-                        errorMessage = "Failed to save contact: ${result.exceptionOrNull()?.message}"
+                        isSaving = false,
+                        errorMessage = "Failed to save contact: ${result.exceptionOrNull()?.message ?: "Check connection"}"
                     )
                 }
             }
@@ -153,25 +162,30 @@ class TransportHelpDeskViewModel(
     }
 
     fun dismissDeleteDialog() {
+        if (_uiState.value.isSaving) return
         _uiState.update { it.copy(contactToDelete = null) }
     }
 
     fun confirmDeleteContact() {
+        if (_uiState.value.isSaving) return
         val contact = _uiState.value.contactToDelete ?: return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = repository.deleteContact(contact)
             if (result.isSuccess) {
                 _uiState.update {
                     it.copy(
+                        isSaving = false,
                         contactToDelete = null,
-                        actionMessage = "Deleted contact for '${contact.companyName}'."
+                        actionMessage = "Deleted & synced contact for '${contact.companyName}'."
                     )
                 }
             } else {
                 _uiState.update {
                     it.copy(
+                        isSaving = false,
                         contactToDelete = null,
-                        errorMessage = "Failed to delete: ${result.exceptionOrNull()?.message}"
+                        errorMessage = "Failed to delete: ${result.exceptionOrNull()?.message ?: "Check connection"}"
                     )
                 }
             }
@@ -179,12 +193,24 @@ class TransportHelpDeskViewModel(
     }
 
     fun resetToDefaults() {
+        if (_uiState.value.isSaving) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = repository.resetToDefaultContacts()
             if (result.isSuccess) {
-                _uiState.update { it.copy(actionMessage = "Restored default transport help desk contacts.") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        actionMessage = "Restored & synced default transport help desk contacts."
+                    )
+                }
             } else {
-                _uiState.update { it.copy(errorMessage = "Failed to restore defaults.") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Failed to restore defaults: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
             }
         }
     }
@@ -195,12 +221,17 @@ class TransportHelpDeskViewModel(
 }
 
 class TransportHelpDeskViewModelFactory(
-    private val application: Application
+    private val application: Application,
+    private val cloudSyncManager: CloudSyncManager = DNHAApp.getCloudSyncManager(application)
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(TransportHelpDeskViewModel::class.java)) {
-            return TransportHelpDeskViewModel(application) as T
+            val repo = TransportHelpDeskRepository(
+                AppDatabase.getInstance(application).transportHelpDeskDao(),
+                cloudSyncManager
+            )
+            return TransportHelpDeskViewModel(application, repo) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

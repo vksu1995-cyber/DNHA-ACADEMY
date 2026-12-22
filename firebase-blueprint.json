@@ -258,6 +258,101 @@
         "updatedAt",
         "updatedBy"
       ]
+    },
+    "BusRoute": {
+      "title": "BusRoute",
+      "description": "DNHA employee bus route and stoppages schedule managed by Admins in /bus_routes/{routeId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "shift": { "type": "string", "enum": ["A", "B", "C", "G"] },
+        "routeNumber": { "type": "string" },
+        "routeName": { "type": "string" },
+        "stops": { "type": "array" },
+        "vehicleCapacity": { "type": "string" },
+        "vehicleNumber": { "type": "string" },
+        "transportName": { "type": "string" },
+        "transportCategory": { "type": "string" },
+        "driverSupervisorName": { "type": "string" },
+        "driverSupervisorNumber": { "type": "string" },
+        "driverName": { "type": "string" },
+        "driverContact": { "type": "string" },
+        "supervisorName": { "type": "string" },
+        "supervisorContact": { "type": "string" },
+        "coordinatorName": { "type": "string" },
+        "coordinatorContact": { "type": "string" },
+        "destination": { "type": "string" },
+        "destinationTime": { "type": "string" },
+        "destinationRawTime": { "type": "string" },
+        "sourceDocument": { "type": "string" },
+        "sourcePage": { "type": "integer" },
+        "effectiveDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "isAlternativeRoster": { "type": "boolean" },
+        "isAdminModified": { "type": "boolean" },
+        "tenantId": { "type": "string", "enum": ["dnha_academy"] },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "shift", "routeNumber", "routeName", "stops",
+        "vehicleCapacity", "vehicleNumber", "transportName", "transportCategory",
+        "driverSupervisorName", "driverSupervisorNumber", "driverName", "driverContact",
+        "supervisorName", "supervisorContact", "coordinatorName", "coordinatorContact",
+        "destination", "destinationTime", "destinationRawTime", "sourceDocument",
+        "sourcePage", "effectiveDate", "notes", "isAlternativeRoster", "isAdminModified",
+        "tenantId", "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "HelpDeskContact": {
+      "title": "HelpDeskContact",
+      "description": "Transport supervisor and office helpline contact stored in /help_desk/{contactId}.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string" },
+        "supervisorName": { "type": "string" },
+        "supervisorMobile": { "type": "string" },
+        "officeMobile": { "type": "string" },
+        "officeInchargeName": { "type": "string" },
+        "officeInchargeMobile": { "type": "string" },
+        "additionalContactType": { "type": "string" },
+        "additionalContactName": { "type": "string" },
+        "additionalContactMobile": { "type": "string" },
+        "notes": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "tenantId": { "type": "string", "enum": ["dnha_academy"] },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companyName", "supervisorName", "supervisorMobile", "officeMobile",
+        "officeInchargeName", "officeInchargeMobile", "additionalContactType",
+        "additionalContactName", "additionalContactMobile", "notes", "sortOrder",
+        "tenantId", "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Employee team directory entry stored in /team_members/{memberId}.",
+      "type": "object",
+      "properties": {
+        "sNo": { "type": "string" },
+        "teamMemberNumber": { "type": "string" },
+        "teamMemberName": { "type": "string" },
+        "contactNumber": { "type": "string" },
+        "gender": { "type": "string" },
+        "department": { "type": "string" },
+        "tenantId": { "type": "string", "enum": ["dnha_academy"] },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sNo", "teamMemberNumber", "teamMemberName", "contactNumber",
+        "gender", "department", "tenantId", "updatedByUid", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -279,11 +374,23 @@
     },
     "/vehicles/{vehicleId}": {
       "schema": "VehicleRecord",
-      "description": "Full DNHA ACADEMY vehicle register containing employee PII (strictly Admin-only read and write)."
+      "description": "Full DNHA ACADEMY vehicle register containing employee PII (readable by Admins and explicitly detail-permitted verified users; writable only by Admin)."
     },
     "/vehicle_directory/{vehicleId}": {
       "schema": "VehicleDirectoryEntry",
       "description": "Sanitized non-PII vehicle index readable via tenantId filter by signed-in users and writable only by Admin."
+    },
+    "/bus_routes/{routeId}": {
+      "schema": "BusRoute",
+      "description": "Live-synced DNHA employee bus routes and stops readable by Admins and users granted busRoutes.view."
+    },
+    "/help_desk/{contactId}": {
+      "schema": "HelpDeskContact",
+      "description": "Live-synced transport supervisor and office helpline contacts readable by Admins and users granted helpDesk.view."
+    },
+    "/team_members/{memberId}": {
+      "schema": "TeamMember",
+      "description": "Live-synced employee directory entries readable by Admins and users granted teamMembers.view."
     }
   }
 }

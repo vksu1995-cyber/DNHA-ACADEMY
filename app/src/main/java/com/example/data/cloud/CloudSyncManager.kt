@@ -1,16 +1,29 @@
 package com.example.data.cloud
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.R
+import com.example.data.local.BusRouteDataSeeder
+import com.example.data.local.InitialDataSeeder
+import com.example.data.local.TeamMemberDao
+import com.example.data.local.TransportHelpDeskDao
 import com.example.data.local.UserDao
 import com.example.data.local.VehicleDao
+import com.example.data.model.BusRouteRecord
+import com.example.data.model.BusShift
+import com.example.data.model.BusStop
 import com.example.data.model.ModuleAccess
 import com.example.data.model.SimpleModuleAccess
+import com.example.data.model.TeamMember
+import com.example.data.model.TransportHelpDeskContact
 import com.example.data.model.UserAccount
 import com.example.data.model.UserPermissionModules
 import com.example.data.model.UserPermissionProfile
 import com.example.data.model.VehicleRecord
+import com.example.data.repository.BusRouteRepository
 import com.example.data.util.VehicleNormalizer
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
@@ -22,6 +35,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +44,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -37,24 +53,35 @@ sealed class CloudSyncStatus {
     object Initializing : CloudSyncStatus()
     data class LiveConnected(val count: Int, val lastSyncedAt: Long = System.currentTimeMillis()) : CloudSyncStatus()
     object Syncing : CloudSyncStatus()
-    data class LocalOnly(val reason: String = "Running in local offline mode") : CloudSyncStatus()
+    data class LocalOnly(val reason: String = "Offline (Cached Data)") : CloudSyncStatus()
     data class Error(val message: String) : CloudSyncStatus()
+}
+
+private enum class VehicleListenerMode {
+    NONE,
+    ADMIN_VEHICLES,
+    PERMITTED_VEHICLES,
+    DIRECTORY
 }
 
 /**
  * Authenticated, Zero-Trust Cloud Synchronization Manager using a single named Firebase Firestore instance.
  *
- * Security invariants:
+ * Security & sync invariants:
  * - Resolves ONLY the named database from `R.string.firestore_database_id` (never default instance).
  * - Never starts snapshot listeners before Firebase Auth sign-in (`currentUser?.uid` required).
- * - Segregates Admin full register (`/vehicles`) from non-PII employee plate directory (`/vehicle_directory`).
- * - Never writes password hashes or `@DocumentId` fields to Firestore; always uses `FieldValue.serverTimestamp()`.
- * - Logs structured JSON diagnostics via `handleFirestoreError(...)` on failures.
+ * - Segregates Admin/detail-permitted register (`/vehicles`) from non-PII plate directory (`/vehicle_directory`).
+ * - Dynamically attaches and detaches module listeners (`/bus_routes`, `/help_desk`, `/team_members`)
+ *   when `/userPermissions/{uid}` changes.
+ * - Reconciles adds, edits (via preserved `cloudDocId`), and deletions into Room without data loss.
+ * - Monitors real network connectivity + `snapshots.metadata.isFromCache` for truthful status reporting.
  */
 class CloudSyncManager(
     context: Context,
     private val vehicleDao: VehicleDao,
     private val userDao: UserDao,
+    private val transportHelpDeskDao: TransportHelpDeskDao? = null,
+    private val teamMemberDao: TeamMemberDao? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     companion object {
@@ -66,16 +93,36 @@ class CloudSyncManager(
         const val COLLECTION_USER_PERMISSIONS = "userPermissions"
         const val COLLECTION_USERS = "users"
         const val COLLECTION_ADMINS = "admins"
+        const val COLLECTION_BUS_ROUTES = "bus_routes"
+        const val COLLECTION_HELP_DESK = "help_desk"
+        const val COLLECTION_TEAM_MEMBERS = "team_members"
         const val PROFILE_DOC_DENSO = "Denso"
+        private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
+        private const val PREFS_CLOUD_SEED = "dnha_cloud_seed_prefs"
+        private const val KEY_BUS_ROUTES_SEEDED = "bus_routes_seeded_v1"
+        private const val KEY_HELP_DESK_SEEDED = "help_desk_seeded_v1"
     }
 
     private val appContext = context.applicationContext
     private var firestore: FirebaseFirestore? = null
+
     private var vehicleListenerRegistration: ListenerRegistration? = null
     private var directoryListenerRegistration: ListenerRegistration? = null
-    private var profileListenerRegistration: ListenerRegistration? = null
+    private var busRouteListenerRegistration: ListenerRegistration? = null
+    private var helpDeskListenerRegistration: ListenerRegistration? = null
+    private var teamMemberListenerRegistration: ListenerRegistration? = null
     private var userPermissionListenerRegistration: ListenerRegistration? = null
     private var allPermissionsListenerRegistration: ListenerRegistration? = null
+
+    private var currentVehicleMode: VehicleListenerMode = VehicleListenerMode.NONE
+    private var busRouteListenerActive: Boolean = false
+    private var helpDeskListenerActive: Boolean = false
+    private var teamMemberListenerActive: Boolean = false
+
+    private val vehicleSyncMutex = Mutex()
+    private val helpDeskSyncMutex = Mutex()
+    private val teamMemberSyncMutex = Mutex()
+    private val busRouteSeedMutex = Mutex()
 
     @Volatile
     private var activeUid: String? = null
@@ -85,6 +132,17 @@ class CloudSyncManager(
 
     @Volatile
     private var activeResolvedDisplayName: String = "User"
+
+    private val connectivityManager: ConnectivityManager? = try {
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    } catch (_: Throwable) {
+        null
+    }
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val _isNetworkOnline = MutableStateFlow(checkCurrentConnectivity())
+    val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
 
     private val _syncStatus = MutableStateFlow<CloudSyncStatus>(
         CloudSyncStatus.LocalOnly("Sign in to enable live Cloud Sync")
@@ -105,6 +163,57 @@ class CloudSyncManager(
 
     init {
         initFirestoreInstance()
+        registerNetworkCallback()
+    }
+
+    private fun checkCurrentConnectivity(): Boolean {
+        val cm = connectivityManager ?: return true
+        return try {
+            val activeNetwork = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
+        try {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _isNetworkOnline.value = true
+                    if (!activeUid.isNullOrBlank()) {
+                        scope.launch {
+                            verifyServerSync()
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val online = checkCurrentConnectivity()
+                    _isNetworkOnline.value = online
+                    if (!online && !activeUid.isNullOrBlank()) {
+                        _syncStatus.value = CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val prev = _isNetworkOnline.value
+                    _isNetworkOnline.value = online
+                    if (!online && !activeUid.isNullOrBlank()) {
+                        _syncStatus.value = CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+                    } else if (online && !prev && !activeUid.isNullOrBlank()) {
+                        scope.launch { verifyServerSync() }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Throwable) {
+            Log.d(TAG, "NetworkCallback registration skipped: ${e.message}")
+        }
     }
 
     private fun initFirestoreInstance() {
@@ -130,15 +239,21 @@ class CloudSyncManager(
         } catch (_: Exception) {
             null
         }?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Google Sign-In required before accessing Cloud Database.")
+            ?: throw IllegalStateException("Verified Sign-In is required before accessing Cloud Database.")
+    }
+
+    private fun updateSyncStatusFromSnapshot(count: Int, isFromCache: Boolean) {
+        val online = checkCurrentConnectivity()
+        _isNetworkOnline.value = online
+        _syncStatus.value = if (!online || isFromCache) {
+            CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+        } else {
+            CloudSyncStatus.LiveConnected(count = count)
+        }
     }
 
     /**
      * Verifies Admin status strictly against the Firebase backend (Firestore Security Rules).
-     * Never trusts client-side email lists or local flags:
-     * 1. Reads `/admins/{uid}` directly (`role == "ADMIN"`).
-     * 2. If absent, checks whether the authenticated token passes backend `isAdmin()` via a
-     *    limit-1 read of `/admins` (permitted ONLY for authorized Admins; rejected for all users).
      */
     suspend fun checkIsCloudAdmin(uid: String): Boolean = withContext(Dispatchers.IO) {
         val db = firestore ?: return@withContext false
@@ -164,14 +279,6 @@ class CloudSyncManager(
         }
     }
 
-    /**
-     * Called strictly after Firebase Authentication succeeds.
-     * Resolves the real display name (Google displayName -> Firestore profile -> neutral fallback),
-     * ensures the user's strictly default-denied `/userPermissions/{uid}` document exists without
-     * overwriting existing permissions, and attaches UID-scoped real-time listeners.
-     *
-     * @return The resolved display name (never hardcoded "Denso").
-     */
     suspend fun onUserAuthenticated(firebaseUser: FirebaseUser, isAdmin: Boolean): String {
         val uid = firebaseUser.uid
         if (uid.isBlank()) return if (isAdmin) "Administrator" else "User"
@@ -219,7 +326,6 @@ class CloudSyncManager(
         }
         if (authName != null) return authName.take(80)
 
-        // For email/password or Phone OTP users without Auth displayName, read registered Firestore profile
         val existingProfileName = try {
             val userDoc = db.collection(COLLECTION_USERS).document(firebaseUser.uid).get().await()
             userDoc.getString("displayName")?.trim()?.takeIf {
@@ -302,10 +408,6 @@ class CloudSyncManager(
         }
     }
 
-    /**
-     * Initializes `/userPermissions/{uid}` ONLY if it does not already exist.
-     * Never overwrites existing Admin-configured permissions on login, refresh, or app update.
-     */
     private suspend fun ensureUserPermissionDoc(
         db: FirebaseFirestore,
         firebaseUser: FirebaseUser,
@@ -343,7 +445,6 @@ class CloudSyncManager(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
-            // Strict default-deny fallback if network/rules prevent initial permission read
             _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
                 uid = uid,
                 displayName = resolvedDisplayName,
@@ -381,7 +482,7 @@ class CloudSyncManager(
     }
 
     /**
-     * Attaches Firestore snapshot listeners ONLY when an authenticated Firebase session is active.
+     * Attaches root permission listeners and module listeners for an authenticated Firebase session.
      */
     fun startRealtimeListeners() {
         val db = firestore ?: return
@@ -397,44 +498,21 @@ class CloudSyncManager(
         }
 
         val isAdminSession = activeIsAdmin
-        vehicleListenerRegistration?.remove()
-        directoryListenerRegistration?.remove()
-        profileListenerRegistration?.remove()
         userPermissionListenerRegistration?.remove()
+        userPermissionListenerRegistration = null
         allPermissionsListenerRegistration?.remove()
+        allPermissionsListenerRegistration = null
 
-        _syncStatus.value = CloudSyncStatus.Syncing
+        val online = checkCurrentConnectivity()
+        _isNetworkOnline.value = online
+        _syncStatus.value = if (online) {
+            CloudSyncStatus.Syncing
+        } else {
+            CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+        }
 
         try {
             if (isAdminSession) {
-                val vehiclesPath = COLLECTION_VEHICLES
-                vehicleListenerRegistration = db.collection(vehiclesPath)
-                    .addSnapshotListener { snapshots, error ->
-                        if (error != null) {
-                            if (Firebase.auth.currentUser?.uid == uid) {
-                                handleFirestoreError(error, OperationType.LIST, vehiclesPath)
-                                _syncStatus.value = CloudSyncStatus.Error("Cloud sync paused. Check permissions.")
-                            }
-                            return@addSnapshotListener
-                        }
-                        if (snapshots != null) {
-                            scope.launch {
-                                try {
-                                    val cloudRecords = snapshots.documents.mapNotNull { parseVehicleDoc(it) }
-                                    upsertRecordsIntoRoom(cloudRecords)
-                                    _syncStatus.value = CloudSyncStatus.LiveConnected(
-                                        count = if (cloudRecords.isNotEmpty()) cloudRecords.size else vehicleDao.getRecordCount()
-                                    )
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Error updating local cache from cloud: ${e.message}")
-                                }
-                            }
-                        }
-                    }
-
-                // Single collection listener for Admin Panel -> USER ACCESS & PERMISSIONS
                 allPermissionsListenerRegistration = db.collection(COLLECTION_USER_PERMISSIONS)
                     .addSnapshotListener { snapshots, err ->
                         if (err != null) {
@@ -464,38 +542,10 @@ class CloudSyncManager(
                                 )
                             }
                             _permissionsLoaded.value = true
+                            reconcileModuleListeners(db, uid, isAdmin = true, profile = _currentPermissionProfile.value)
                         }
                     }
             } else {
-                // Non-Admin authenticated users query ONLY the non-PII tenant-scoped directory
-                val dirPath = COLLECTION_VEHICLE_DIRECTORY
-                directoryListenerRegistration = db.collection(dirPath)
-                    .whereEqualTo("tenantId", TENANT_ID)
-                    .addSnapshotListener { snapshots, error ->
-                        if (error != null) {
-                            if (Firebase.auth.currentUser?.uid == uid) {
-                                handleFirestoreError(error, OperationType.LIST, dirPath)
-                                _syncStatus.value = CloudSyncStatus.Error("Directory sync paused.")
-                            }
-                            return@addSnapshotListener
-                        }
-                        if (snapshots != null) {
-                            scope.launch {
-                                try {
-                                    val dirRecords = snapshots.documents.mapNotNull { parseDirectoryDoc(it) }
-                                    _syncStatus.value = CloudSyncStatus.LiveConnected(
-                                        count = if (dirRecords.isNotEmpty()) dirRecords.size else vehicleDao.getRecordCount()
-                                    )
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Directory sync local error: ${e.message}")
-                                }
-                            }
-                        }
-                    }
-
-                // Single UID-scoped real-time listener on `/userPermissions/{uid}` (strict default-deny)
                 val userPermPath = "$COLLECTION_USER_PERMISSIONS/$uid"
                 userPermissionListenerRegistration = db.collection(COLLECTION_USER_PERMISSIONS)
                     .document(uid)
@@ -503,105 +553,584 @@ class CloudSyncManager(
                         if (err != null) {
                             if (Firebase.auth.currentUser?.uid == uid) {
                                 handleFirestoreError(err, OperationType.GET, userPermPath)
-                                _currentPermissionProfile.value = UserPermissionProfile.defaultForUser(
+                                val fallback = UserPermissionProfile.defaultForUser(
                                     uid = uid,
                                     displayName = activeResolvedDisplayName,
                                     email = currentUser.email.orEmpty(),
                                     phoneNumber = currentUser.phoneNumber.orEmpty(),
                                     isAdmin = false
                                 )
+                                _currentPermissionProfile.value = fallback
                                 _permissionsLoaded.value = true
+                                reconcileModuleListeners(db, uid, isAdmin = false, profile = fallback)
                             }
                             return@addSnapshotListener
                         }
                         if (Firebase.auth.currentUser?.uid != uid) return@addSnapshotListener
                         val parsed = if (doc != null && doc.exists()) parseUserPermissionDoc(doc) else null
-                        _currentPermissionProfile.value = parsed ?: UserPermissionProfile.defaultForUser(
+                        val effective = parsed ?: UserPermissionProfile.defaultForUser(
                             uid = uid,
                             displayName = activeResolvedDisplayName,
                             email = currentUser.email.orEmpty(),
                             phoneNumber = currentUser.phoneNumber.orEmpty(),
                             isAdmin = false
                         )
+                        _currentPermissionProfile.value = effective
                         _permissionsLoaded.value = true
+                        reconcileModuleListeners(db, uid, isAdmin = false, profile = effective)
                     }
             }
+
+            // Immediately attach baseline module listeners using current permission snapshot
+            reconcileModuleListeners(db, uid, isAdminSession, _currentPermissionProfile.value)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, COLLECTION_VEHICLES)
-            _syncStatus.value = CloudSyncStatus.LocalOnly("Cloud sync unavailable; using local cache")
+            _syncStatus.value = CloudSyncStatus.Error("Cloud sync error: ${e.message ?: "Unavailable"}")
         }
     }
 
-    private suspend fun upsertRecordsIntoRoom(cloudRecords: List<VehicleRecord>) {
-        if (cloudRecords.isEmpty()) return
-        for (rec in cloudRecords) {
-            val existing = vehicleDao.findDuplicate(
-                rec.pageNumber,
-                rec.rawVehicleNumber,
-                rec.teamMemberNumber,
-                rec.teamMemberName
-            )
-            if (existing != null) {
-                vehicleDao.updateRecord(rec.copy(id = existing.id))
+    /**
+     * Dynamically attaches/detaches module snapshot listeners whenever permissions or roles change.
+     */
+    @Synchronized
+    private fun reconcileModuleListeners(
+        db: FirebaseFirestore,
+        uid: String,
+        isAdmin: Boolean,
+        profile: UserPermissionProfile?
+    ) {
+        if (activeUid != uid) return
+
+        val isActiveUser = profile?.isActive != false
+        val hasDetailPerms = isActiveUser && profile != null &&
+            (profile.showName || profile.showMemberNo || profile.showMobile || profile.showDepartment)
+
+        val desiredVehicleMode = when {
+            isAdmin -> VehicleListenerMode.ADMIN_VEHICLES
+            hasDetailPerms -> VehicleListenerMode.PERMITTED_VEHICLES
+            else -> VehicleListenerMode.DIRECTORY
+        }
+
+        if (desiredVehicleMode != currentVehicleMode) {
+            vehicleListenerRegistration?.remove()
+            vehicleListenerRegistration = null
+            directoryListenerRegistration?.remove()
+            directoryListenerRegistration = null
+            currentVehicleMode = desiredVehicleMode
+
+            when (desiredVehicleMode) {
+                VehicleListenerMode.ADMIN_VEHICLES,
+                VehicleListenerMode.PERMITTED_VEHICLES -> {
+                    val query = if (desiredVehicleMode == VehicleListenerMode.ADMIN_VEHICLES) {
+                        db.collection(COLLECTION_VEHICLES)
+                    } else {
+                        db.collection(COLLECTION_VEHICLES).whereEqualTo("tenantId", TENANT_ID)
+                    }
+                    vehicleListenerRegistration = query.addSnapshotListener { snapshots, error ->
+                        if (error != null) {
+                            if (Firebase.auth.currentUser?.uid == uid) {
+                                handleFirestoreError(error, OperationType.LIST, COLLECTION_VEHICLES)
+                                _syncStatus.value = CloudSyncStatus.Error("Sync error: check permissions")
+                            }
+                            return@addSnapshotListener
+                        }
+                        if (snapshots != null) {
+                            val fromCache = snapshots.metadata.isFromCache
+                            scope.launch {
+                                try {
+                                    val cloudRecords = snapshots.documents.mapNotNull { parseVehicleDoc(it) }
+                                    reconcileVehicleRecordsIntoRoom(cloudRecords)
+                                    val count = if (cloudRecords.isNotEmpty()) cloudRecords.size else vehicleDao.getRecordCount()
+                                    updateSyncStatusFromSnapshot(count, fromCache)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Error reconciling vehicle snapshot: ${e.message}")
+                                    _syncStatus.value = CloudSyncStatus.Error("Local cache update failed")
+                                }
+                            }
+                        }
+                    }
+                }
+                VehicleListenerMode.DIRECTORY -> {
+                    directoryListenerRegistration = db.collection(COLLECTION_VEHICLE_DIRECTORY)
+                        .whereEqualTo("tenantId", TENANT_ID)
+                        .addSnapshotListener { snapshots, error ->
+                            if (error != null) {
+                                if (Firebase.auth.currentUser?.uid == uid) {
+                                    handleFirestoreError(error, OperationType.LIST, COLLECTION_VEHICLE_DIRECTORY)
+                                    _syncStatus.value = CloudSyncStatus.Error("Directory sync error")
+                                }
+                                return@addSnapshotListener
+                            }
+                            if (snapshots != null) {
+                                val fromCache = snapshots.metadata.isFromCache
+                                scope.launch {
+                                    try {
+                                        val dirRecords = snapshots.documents.mapNotNull { parseDirectoryDoc(it) }
+                                        reconcileDirectoryRecordsIntoRoom(dirRecords)
+                                        val count = if (dirRecords.isNotEmpty()) dirRecords.size else vehicleDao.getRecordCount()
+                                        updateSyncStatusFromSnapshot(count, fromCache)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Log.e(TAG, "Directory sync local error: ${e.message}")
+                                    }
+                                }
+                            }
+                        }
+                }
+                VehicleListenerMode.NONE -> Unit
+            }
+        }
+
+        // Bus Routes listener
+        val shouldListenBusRoutes = isAdmin || (isActiveUser && profile?.canViewBusRoutes == true)
+        if (shouldListenBusRoutes && !busRouteListenerActive) {
+            busRouteListenerActive = true
+            val query = if (isAdmin) {
+                db.collection(COLLECTION_BUS_ROUTES)
             } else {
-                vehicleDao.insertRecord(rec.copy(id = 0))
+                db.collection(COLLECTION_BUS_ROUTES).whereEqualTo("tenantId", TENANT_ID)
+            }
+            busRouteListenerRegistration = query.addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    if (Firebase.auth.currentUser?.uid == uid) {
+                        handleFirestoreError(error, OperationType.LIST, COLLECTION_BUS_ROUTES)
+                    }
+                    return@addSnapshotListener
+                }
+                if (snapshots != null) {
+                    val cloudRoutes = snapshots.documents.mapNotNull { parseBusRouteDoc(it) }
+                    if (cloudRoutes.isNotEmpty()) {
+                        BusRouteRepository.applyCloudRoutes(cloudRoutes)
+                    } else if (isAdmin && !snapshots.metadata.isFromCache) {
+                        scope.launch {
+                            seedInitialBusRoutesIfCloudEmpty(db)
+                        }
+                    }
+                }
+            }
+        } else if (!shouldListenBusRoutes && busRouteListenerActive) {
+            busRouteListenerRegistration?.remove()
+            busRouteListenerRegistration = null
+            busRouteListenerActive = false
+        }
+
+        // Help Desk listener
+        val shouldListenHelpDesk = isAdmin || (isActiveUser && profile?.canViewHelpDesk == true)
+        if (shouldListenHelpDesk && !helpDeskListenerActive) {
+            helpDeskListenerActive = true
+            val query = if (isAdmin) {
+                db.collection(COLLECTION_HELP_DESK)
+            } else {
+                db.collection(COLLECTION_HELP_DESK).whereEqualTo("tenantId", TENANT_ID)
+            }
+            helpDeskListenerRegistration = query.addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    if (Firebase.auth.currentUser?.uid == uid) {
+                        handleFirestoreError(error, OperationType.LIST, COLLECTION_HELP_DESK)
+                    }
+                    return@addSnapshotListener
+                }
+                if (snapshots != null) {
+                    val contacts = snapshots.documents.mapNotNull { parseHelpDeskDoc(it) }
+                    scope.launch {
+                        if (contacts.isNotEmpty()) {
+                            reconcileHelpDeskIntoRoom(contacts)
+                        } else if (isAdmin && !snapshots.metadata.isFromCache) {
+                            seedInitialHelpDeskIfCloudEmpty()
+                        }
+                    }
+                }
+            }
+        } else if (!shouldListenHelpDesk && helpDeskListenerActive) {
+            helpDeskListenerRegistration?.remove()
+            helpDeskListenerRegistration = null
+            helpDeskListenerActive = false
+        }
+
+        // Team Members listener
+        val shouldListenTeamMembers = isAdmin || (isActiveUser && profile?.canViewTeamMembers == true)
+        if (shouldListenTeamMembers && !teamMemberListenerActive) {
+            teamMemberListenerActive = true
+            val query = if (isAdmin) {
+                db.collection(COLLECTION_TEAM_MEMBERS)
+            } else {
+                db.collection(COLLECTION_TEAM_MEMBERS).whereEqualTo("tenantId", TENANT_ID)
+            }
+            teamMemberListenerRegistration = query.addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    if (Firebase.auth.currentUser?.uid == uid) {
+                        handleFirestoreError(error, OperationType.LIST, COLLECTION_TEAM_MEMBERS)
+                    }
+                    return@addSnapshotListener
+                }
+                if (snapshots != null) {
+                    val cloudMembers = snapshots.documents.mapNotNull { parseTeamMemberDoc(it) }
+                    if (cloudMembers.isNotEmpty()) {
+                        scope.launch {
+                            reconcileTeamMembersIntoRoom(cloudMembers)
+                        }
+                    }
+                }
+            }
+        } else if (!shouldListenTeamMembers && teamMemberListenerActive) {
+            teamMemberListenerRegistration?.remove()
+            teamMemberListenerRegistration = null
+            teamMemberListenerActive = false
+        }
+    }
+
+    /**
+     * Genuine server-verified manual sync (replaces simulated sync UI).
+     */
+    suspend fun verifyServerSync(): Result<Int> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val uid = activeUid ?: try { Firebase.auth.currentUser?.uid } catch (_: Exception) { null }
+        if (uid.isNullOrBlank()) {
+            _syncStatus.value = CloudSyncStatus.LocalOnly("Sign in to enable live Cloud Sync")
+            return@withContext Result.failure(IllegalStateException("Not signed in"))
+        }
+
+        if (!checkCurrentConnectivity()) {
+            _isNetworkOnline.value = false
+            _syncStatus.value = CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+            return@withContext Result.failure(IllegalStateException("Device is offline"))
+        }
+
+        _syncStatus.value = CloudSyncStatus.Syncing
+        return@withContext try {
+            val isAdmin = activeIsAdmin
+            val profile = _currentPermissionProfile.value
+            val hasDetailPerms = profile?.isActive == true &&
+                (profile.showName || profile.showMemberNo || profile.showMobile || profile.showDepartment)
+
+            val snap = when {
+                isAdmin -> db.collection(COLLECTION_VEHICLES).get(Source.SERVER).await()
+                hasDetailPerms -> db.collection(COLLECTION_VEHICLES).whereEqualTo("tenantId", TENANT_ID).get(Source.SERVER).await()
+                else -> db.collection(COLLECTION_VEHICLE_DIRECTORY).whereEqualTo("tenantId", TENANT_ID).get(Source.SERVER).await()
+            }
+
+            if (isAdmin || hasDetailPerms) {
+                val records = snap.documents.mapNotNull { parseVehicleDoc(it) }
+                reconcileVehicleRecordsIntoRoom(records)
+            } else {
+                val dirRecords = snap.documents.mapNotNull { parseDirectoryDoc(it) }
+                reconcileDirectoryRecordsIntoRoom(dirRecords)
+            }
+
+            val finalCount = if (snap.documents.isNotEmpty()) snap.documents.size else vehicleDao.getRecordCount()
+            _isNetworkOnline.value = true
+            _syncStatus.value = CloudSyncStatus.LiveConnected(count = finalCount)
+            withContext(Dispatchers.Main) {
+                startRealtimeListeners()
+            }
+            Result.success(finalCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, COLLECTION_VEHICLES)
+            val offline = !checkCurrentConnectivity()
+            _isNetworkOnline.value = !offline
+            _syncStatus.value = if (offline) {
+                CloudSyncStatus.LocalOnly("Offline (Cached Data)")
+            } else {
+                CloudSyncStatus.Error("Sync error: ${e.message ?: "Retry"}")
+            }
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun reconcileVehicleRecordsIntoRoom(cloudRecords: List<VehicleRecord>) = vehicleSyncMutex.withLock {
+        if (cloudRecords.isEmpty()) return@withLock
+        val existingList = vehicleDao.getAllRecords()
+        val byDocId = existingList.filter { it.cloudDocId.isNotBlank() }.associateBy { it.cloudDocId }
+        val unmatchedByComposite = existingList
+            .filter { it.cloudDocId.isBlank() }
+            .groupBy { compositeVehicleKey(it) }
+            .mapValues { it.value.toMutableList() }
+
+        val toInsert = mutableListOf<VehicleRecord>()
+        val activeCloudIds = HashSet<String>(cloudRecords.size)
+
+        for (cloudRec in cloudRecords) {
+            val docId = cloudRec.cloudDocId
+            if (docId.isNotBlank()) activeCloudIds.add(docId)
+
+            val byIdMatch = if (docId.isNotBlank()) byDocId[docId] else null
+            if (byIdMatch != null) {
+                if (!vehicleFieldsEqual(byIdMatch, cloudRec)) {
+                    vehicleDao.updateRecord(cloudRec.copy(id = byIdMatch.id))
+                }
+            } else {
+                val key = compositeVehicleKey(cloudRec)
+                val fallbackQueue = unmatchedByComposite[key]
+                val fallbackMatch = if (!fallbackQueue.isNullOrEmpty()) fallbackQueue.removeAt(0) else null
+                if (fallbackMatch != null) {
+                    vehicleDao.updateRecord(cloudRec.copy(id = fallbackMatch.id))
+                } else {
+                    toInsert.add(cloudRec.copy(id = 0L))
+                }
+            }
+        }
+
+        if (toInsert.isNotEmpty()) {
+            vehicleDao.insertRecords(toInsert)
+        }
+
+        // Propagate cloud deletions for records linked to cloudDocId
+        val deletedIds = existingList
+            .filter { it.cloudDocId.isNotBlank() && it.cloudDocId !in activeCloudIds }
+            .map { it.id }
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(500).forEach { chunk ->
+                vehicleDao.deleteRecordsByIds(chunk)
             }
         }
     }
 
-    private suspend fun syncProfileDocIntoRoom(doc: DocumentSnapshot) {
-        val profileId = doc.getString("profileId") ?: PROFILE_DOC_DENSO
-        val showName = doc.getBoolean("showName") ?: false
-        val showMemberNo = doc.getBoolean("showMemberNo") ?: false
-        val showMobile = doc.getBoolean("showMobile") ?: false
-        val showDepartment = doc.getBoolean("showDepartment") ?: false
-        val showBusRoute = doc.getBoolean("showBusRoute") ?: false
-        val showTransportHelpDesk = doc.getBoolean("showTransportHelpDesk") ?: false
-        val showAiAssistant = doc.getBoolean("showAiAssistant") ?: false
-        val showHamburgerMenu = doc.getBoolean("showHamburgerMenu") ?: false
-        val showAllTeamMembers = doc.getBoolean("showAllTeamMembers") ?: false
-        val showHelpMenu = doc.getBoolean("showHelpMenu") ?: false
-        val hasAll = doc.getBoolean("hasAllDetailsPermission") ?: false
-        val displayName = doc.getString("displayName") ?: "Denso User"
+    private suspend fun reconcileDirectoryRecordsIntoRoom(dirRecords: List<VehicleRecord>) = vehicleSyncMutex.withLock {
+        if (dirRecords.isEmpty()) return@withLock
+        val existingList = vehicleDao.getAllRecords()
+        val byDocId = existingList.filter { it.cloudDocId.isNotBlank() }.associateBy { it.cloudDocId }
+        val unmatchedByVeh = existingList
+            .filter { it.cloudDocId.isBlank() }
+            .groupBy { "${it.pageNumber}|${it.rawVehicleNumber}|${it.vehicleCategory}" }
+            .mapValues { it.value.toMutableList() }
 
-        val existingUser = userDao.getUserById(profileId)
-        if (existingUser != null) {
-            userDao.updateGranularPermissions(
-                userId = profileId,
-                showName = showName,
-                showMemberNo = showMemberNo,
-                showMobile = showMobile,
-                showDepartment = showDepartment,
-                showBusRoute = showBusRoute,
-                showTransportHelpDesk = showTransportHelpDesk,
-                showAiAssistant = showAiAssistant,
-                showHamburgerMenu = showHamburgerMenu,
-                showAllTeamMembers = showAllTeamMembers,
-                showHelpMenu = showHelpMenu,
-                hasAllDetails = hasAll
-            )
-        } else {
-            userDao.insertUser(
-                UserAccount(
-                    userId = profileId,
-                    role = "USER",
-                    passwordHash = "",
-                    showName = showName,
-                    showMemberNo = showMemberNo,
-                    showMobile = showMobile,
-                    showDepartment = showDepartment,
-                    showBusRoute = showBusRoute,
-                    showTransportHelpDesk = showTransportHelpDesk,
-                    showAiAssistant = showAiAssistant,
-                    showHamburgerMenu = showHamburgerMenu,
-                    showAllTeamMembers = showAllTeamMembers,
-                    showHelpMenu = showHelpMenu,
-                    hasAllDetailsPermission = hasAll,
-                    displayName = displayName
+        val toInsert = mutableListOf<VehicleRecord>()
+        val activeCloudIds = HashSet<String>(dirRecords.size)
+
+        for (dirRec in dirRecords) {
+            val docId = dirRec.cloudDocId
+            if (docId.isNotBlank()) activeCloudIds.add(docId)
+
+            val byIdMatch = if (docId.isNotBlank()) byDocId[docId] else null
+            if (byIdMatch != null) {
+                val merged = byIdMatch.copy(
+                    pageNumber = dirRec.pageNumber,
+                    rawVehicleNumber = dirRec.rawVehicleNumber,
+                    normalizedVehicles = dirRec.normalizedVehicles,
+                    vehicleLabel = dirRec.vehicleLabel,
+                    vehicleCategory = dirRec.vehicleCategory,
+                    sourceBlock = dirRec.sourceBlock,
+                    sourceFileName = dirRec.sourceFileName,
+                    cloudDocId = docId
                 )
-            )
+                if (merged != byIdMatch) {
+                    vehicleDao.updateRecord(merged)
+                }
+            } else {
+                val key = "${dirRec.pageNumber}|${dirRec.rawVehicleNumber}|${dirRec.vehicleCategory}"
+                val queue = unmatchedByVeh[key]
+                val match = if (!queue.isNullOrEmpty()) queue.removeAt(0) else null
+                if (match != null) {
+                    vehicleDao.updateRecord(
+                        match.copy(
+                            rawVehicleNumber = dirRec.rawVehicleNumber,
+                            normalizedVehicles = dirRec.normalizedVehicles,
+                            vehicleLabel = dirRec.vehicleLabel,
+                            vehicleCategory = dirRec.vehicleCategory,
+                            sourceBlock = dirRec.sourceBlock,
+                            sourceFileName = dirRec.sourceFileName,
+                            cloudDocId = docId
+                        )
+                    )
+                } else {
+                    toInsert.add(dirRec.copy(id = 0L))
+                }
+            }
+        }
+
+        if (toInsert.isNotEmpty()) {
+            vehicleDao.insertRecords(toInsert)
+        }
+
+        val deletedIds = existingList
+            .filter { it.cloudDocId.isNotBlank() && it.cloudDocId !in activeCloudIds }
+            .map { it.id }
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(500).forEach { chunk ->
+                vehicleDao.deleteRecordsByIds(chunk)
+            }
         }
     }
+
+    private fun compositeVehicleKey(rec: VehicleRecord): String =
+        "${rec.pageNumber}|${rec.rawVehicleNumber.trim()}|${rec.teamMemberNumber.trim()}|${rec.teamMemberName.trim()}"
+
+    private fun vehicleFieldsEqual(a: VehicleRecord, b: VehicleRecord): Boolean {
+        return a.cloudDocId == b.cloudDocId &&
+            a.pageNumber == b.pageNumber &&
+            a.rawVehicleNumber == b.rawVehicleNumber &&
+            a.normalizedVehicles == b.normalizedVehicles &&
+            a.teamMemberNumber == b.teamMemberNumber &&
+            a.teamMemberName == b.teamMemberName &&
+            a.mobileNumber == b.mobileNumber &&
+            a.department == b.department &&
+            a.vehicleLabel == b.vehicleLabel &&
+            a.vehicleCategory == b.vehicleCategory &&
+            a.sourceBlock == b.sourceBlock &&
+            a.needsReview == b.needsReview &&
+            a.reviewNotes == b.reviewNotes &&
+            a.sourceFileName == b.sourceFileName
+    }
+
+    private suspend fun reconcileHelpDeskIntoRoom(cloudContacts: List<TransportHelpDeskContact>) = helpDeskSyncMutex.withLock {
+        val dao = transportHelpDeskDao ?: return@withLock
+        if (cloudContacts.isEmpty()) return@withLock
+
+        val existing = dao.getAllContacts()
+        val byDocId = existing.filter { it.cloudDocId.isNotBlank() }.associateBy { it.cloudDocId }
+        val unmatchedByName = existing
+            .filter { it.cloudDocId.isBlank() }
+            .groupBy { it.companyName.trim().lowercase() }
+            .mapValues { it.value.toMutableList() }
+
+        val activeIds = cloudContacts.mapNotNull { it.cloudDocId.takeIf(String::isNotBlank) }.toSet()
+        val toInsert = mutableListOf<TransportHelpDeskContact>()
+
+        for (cloudContact in cloudContacts) {
+            val match = byDocId[cloudContact.cloudDocId]
+                ?: unmatchedByName[cloudContact.companyName.trim().lowercase()]?.let {
+                    if (it.isNotEmpty()) it.removeAt(0) else null
+                }
+            if (match != null) {
+                val updated = cloudContact.copy(id = match.id)
+                if (updated != match) {
+                    dao.updateContact(updated)
+                }
+            } else {
+                toInsert.add(cloudContact.copy(id = 0L))
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            dao.insertContacts(toInsert)
+        }
+        val deletedIds = existing
+            .filter { it.cloudDocId.isNotBlank() && it.cloudDocId !in activeIds }
+            .map { it.id }
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(500).forEach { dao.deleteByIds(it) }
+        }
+    }
+
+    private suspend fun reconcileTeamMembersIntoRoom(cloudMembers: List<TeamMember>) = teamMemberSyncMutex.withLock {
+        val dao = teamMemberDao ?: return@withLock
+        if (cloudMembers.isEmpty()) return@withLock
+
+        val existing = dao.getAllTeamMembers()
+        val byDocId = existing.filter { it.cloudDocId.isNotBlank() }.associateBy { it.cloudDocId }
+        val unmatchedByEmp = existing
+            .filter { it.cloudDocId.isBlank() && it.teamMemberNumber.isNotBlank() }
+            .groupBy { "${it.teamMemberNumber.trim()}|${it.teamMemberName.trim().lowercase()}" }
+            .mapValues { it.value.toMutableList() }
+
+        val activeIds = cloudMembers.mapNotNull { it.cloudDocId.takeIf(String::isNotBlank) }.toSet()
+        val toInsert = mutableListOf<TeamMember>()
+
+        for (cloudMember in cloudMembers) {
+            val match = byDocId[cloudMember.cloudDocId]
+                ?: unmatchedByEmp["${cloudMember.teamMemberNumber.trim()}|${cloudMember.teamMemberName.trim().lowercase()}"]?.let {
+                    if (it.isNotEmpty()) it.removeAt(0) else null
+                }
+            if (match != null) {
+                val updated = cloudMember.copy(id = match.id, createdAt = match.createdAt)
+                if (updated != match) {
+                    dao.updateTeamMember(updated)
+                }
+            } else {
+                toInsert.add(cloudMember.copy(id = 0L))
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            dao.insertTeamMembers(toInsert)
+        }
+        val deletedIds = existing
+            .filter { it.cloudDocId.isNotBlank() && it.cloudDocId !in activeIds }
+            .map { it.id }
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(500).forEach { dao.deleteByIds(it) }
+        }
+    }
+
+    private suspend fun seedInitialBusRoutesIfCloudEmpty(db: FirebaseFirestore) = busRouteSeedMutex.withLock {
+        val prefs = appContext.getSharedPreferences(PREFS_CLOUD_SEED, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_BUS_ROUTES_SEEDED, false)) return@withLock
+        val uid = activeUid ?: return@withLock
+        if (!activeIsAdmin) return@withLock
+        try {
+            val check = db.collection(COLLECTION_BUS_ROUTES).limit(1).get(Source.SERVER).await()
+            if (!check.isEmpty) {
+                prefs.edit().putBoolean(KEY_BUS_ROUTES_SEEDED, true).apply()
+                return@withLock
+            }
+            val routes = BusRouteDataSeeder.getAllRoutes()
+            if (routes.isNotEmpty()) {
+                for (chunk in routes.chunked(250)) {
+                    val batch = db.batch()
+                    for (route in chunk) {
+                        val docId = sanitizeDocId(route.id, "route_${System.currentTimeMillis()}")
+                        val ref = db.collection(COLLECTION_BUS_ROUTES).document(docId)
+                        batch.set(ref, toBusRoutePayloadMap(route.copy(id = docId), uid, isCreate = true))
+                    }
+                    batch.commit().await()
+                }
+                prefs.edit().putBoolean(KEY_BUS_ROUTES_SEEDED, true).apply()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Initial bus routes cloud seed skipped: ${e.message}")
+        }
+    }
+
+    private suspend fun seedInitialHelpDeskIfCloudEmpty() {
+        val db = firestore ?: return
+        val prefs = appContext.getSharedPreferences(PREFS_CLOUD_SEED, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_HELP_DESK_SEEDED, false)) return
+        val uid = activeUid ?: return
+        if (!activeIsAdmin) return
+        try {
+            val check = db.collection(COLLECTION_HELP_DESK).limit(1).get(Source.SERVER).await()
+            if (!check.isEmpty) {
+                prefs.edit().putBoolean(KEY_HELP_DESK_SEEDED, true).apply()
+                return
+            }
+            val defaults = InitialDataSeeder.getDefaultHelpDeskContacts()
+            if (defaults.isNotEmpty()) {
+                val batch = db.batch()
+                defaults.forEachIndexed { idx, c ->
+                    val docId = c.cloudDocId.ifBlank { "hd_default_${idx + 1}" }
+                    val ref = db.collection(COLLECTION_HELP_DESK).document(docId)
+                    batch.set(ref, toHelpDeskPayloadMap(c.copy(cloudDocId = docId), uid, isCreate = true))
+                }
+                batch.commit().await()
+                prefs.edit().putBoolean(KEY_HELP_DESK_SEEDED, true).apply()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Initial help desk cloud seed skipped: ${e.message}")
+        }
+    }
+
+    private fun sanitizeDocId(raw: String, fallbackPrefix: String): String {
+        val clean = raw.replace("[^a-zA-Z0-9_\\-]".toRegex(), "_")
+            .replace("_+".toRegex(), "_")
+            .trim('_')
+            .take(120)
+        return if (clean.isNotBlank() && VALID_ID_REGEX.matches(clean)) {
+            clean
+        } else {
+            "${fallbackPrefix}_${System.currentTimeMillis()}".take(120)
+        }
+    }
+
+    /* -------------------------------------------------------------------------- */
+    /* PARSERS                                                                    */
+    /* -------------------------------------------------------------------------- */
 
     private fun parseVehicleDoc(doc: DocumentSnapshot): VehicleRecord? {
         return try {
@@ -636,7 +1165,8 @@ class CloudSyncManager(
                 needsReview = needsReview,
                 reviewNotes = reviewNotes,
                 sourceFileName = sourceFile,
-                createdAt = createdAt
+                createdAt = createdAt,
+                cloudDocId = doc.id
             )
         } catch (_: Exception) {
             null
@@ -670,14 +1200,126 @@ class CloudSyncManager(
                 needsReview = false,
                 reviewNotes = "",
                 sourceFileName = sourceFile,
-                createdAt = createdAt
+                createdAt = createdAt,
+                cloudDocId = doc.id
             )
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun generateDocId(record: VehicleRecord): String {
+    private fun parseBusRouteDoc(doc: DocumentSnapshot): BusRouteRecord? {
+        return try {
+            val routeId = doc.getString("id")?.takeIf { it.isNotBlank() } ?: doc.id
+            val shift = BusShift.fromCode(doc.getString("shift")) ?: BusShift.A
+            val routeNumber = doc.getString("routeNumber") ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val rawStops = doc.get("stops") as? List<Map<String, Any?>> ?: emptyList()
+            val stops = rawStops.mapIndexed { idx, m ->
+                BusStop(
+                    sequence = (m["sequence"] as? Number)?.toInt() ?: (idx + 1),
+                    stopName = (m["stopName"] as? String).orEmpty(),
+                    landmark = (m["landmark"] as? String).orEmpty(),
+                    rawTime = (m["rawTime"] as? String).orEmpty(),
+                    normalizedTime = (m["normalizedTime"] as? String).orEmpty(),
+                    isDropOnly = (m["isDropOnly"] as? Boolean) ?: false,
+                    isPickupOnly = (m["isPickupOnly"] as? Boolean) ?: false,
+                    stopRemark = (m["stopRemark"] as? String).orEmpty(),
+                    specialNote = (m["specialNote"] as? String).orEmpty()
+                )
+            }
+            val updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.toDate()?.time ?: System.currentTimeMillis()
+
+            BusRouteRecord(
+                id = routeId,
+                shift = shift,
+                routeNumber = routeNumber,
+                routeName = doc.getString("routeName").orEmpty(),
+                stops = stops,
+                vehicleCapacity = doc.getString("vehicleCapacity").orEmpty(),
+                vehicleNumber = doc.getString("vehicleNumber").orEmpty(),
+                transportName = doc.getString("transportName").orEmpty(),
+                transportCategory = doc.getString("transportCategory").orEmpty(),
+                driverSupervisorName = doc.getString("driverSupervisorName").orEmpty(),
+                driverSupervisorNumber = doc.getString("driverSupervisorNumber").orEmpty(),
+                driverName = doc.getString("driverName").orEmpty(),
+                driverContact = doc.getString("driverContact").orEmpty(),
+                supervisorName = doc.getString("supervisorName").orEmpty(),
+                supervisorContact = doc.getString("supervisorContact").orEmpty(),
+                coordinatorName = doc.getString("coordinatorName").orEmpty(),
+                coordinatorContact = doc.getString("coordinatorContact").orEmpty(),
+                destination = doc.getString("destination").orEmpty().ifBlank { "DNHA" },
+                destinationTime = doc.getString("destinationTime").orEmpty(),
+                destinationRawTime = doc.getString("destinationRawTime").orEmpty(),
+                sourceDocument = doc.getString("sourceDocument").orEmpty(),
+                sourcePage = (doc.get("sourcePage") as? Number)?.toInt() ?: 1,
+                effectiveDate = doc.getString("effectiveDate").orEmpty(),
+                notes = doc.getString("notes").orEmpty(),
+                isAlternativeRoster = doc.getBoolean("isAlternativeRoster") ?: false,
+                isAdminModified = doc.getBoolean("isAdminModified") ?: false,
+                lastModifiedAt = updatedAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseHelpDeskDoc(doc: DocumentSnapshot): TransportHelpDeskContact? {
+        return try {
+            val company = doc.getString("companyName") ?: return null
+            TransportHelpDeskContact(
+                id = 0L,
+                companyName = company,
+                supervisorName = doc.getString("supervisorName").orEmpty(),
+                supervisorMobile = doc.getString("supervisorMobile").orEmpty(),
+                officeMobile = doc.getString("officeMobile").orEmpty(),
+                officeInchargeName = doc.getString("officeInchargeName").orEmpty(),
+                officeInchargeMobile = doc.getString("officeInchargeMobile").orEmpty(),
+                additionalContactType = doc.getString("additionalContactType").orEmpty(),
+                additionalContactName = doc.getString("additionalContactName").orEmpty(),
+                additionalContactMobile = doc.getString("additionalContactMobile").orEmpty(),
+                notes = doc.getString("notes").orEmpty(),
+                sortOrder = (doc.get("sortOrder") as? Number)?.toInt() ?: 0,
+                cloudDocId = doc.id
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseTeamMemberDoc(doc: DocumentSnapshot): TeamMember? {
+        return try {
+            val name = doc.getString("teamMemberName") ?: return null
+            val createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.toDate()?.time ?: System.currentTimeMillis()
+            val updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.toDate()?.time ?: System.currentTimeMillis()
+            TeamMember(
+                id = 0L,
+                sNo = doc.getString("sNo").orEmpty(),
+                teamMemberNumber = doc.getString("teamMemberNumber").orEmpty(),
+                teamMemberName = name,
+                contactNumber = doc.getString("contactNumber").orEmpty(),
+                gender = doc.getString("gender").orEmpty(),
+                department = doc.getString("department").orEmpty(),
+                createdAt = createdAt,
+                updatedAt = updatedAt,
+                cloudDocId = doc.id
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /* -------------------------------------------------------------------------- */
+    /* PAYLOAD BUILDERS & DOC ID GENERATORS                                       */
+    /* -------------------------------------------------------------------------- */
+
+    fun resolveVehicleDocId(record: VehicleRecord): String {
+        if (record.cloudDocId.isNotBlank() && VALID_ID_REGEX.matches(record.cloudDocId)) {
+            return record.cloudDocId
+        }
         val cleanCat = record.vehicleCategory.replace("[^a-zA-Z0-9]".toRegex(), "_").take(12)
         val cleanVeh = record.rawVehicleNumber.replace("[^a-zA-Z0-9]".toRegex(), "_").take(32)
         val cleanMem = record.teamMemberNumber.replace("[^a-zA-Z0-9]".toRegex(), "_").take(20)
@@ -687,6 +1329,24 @@ class CloudSyncManager(
             .trim('_')
             .take(120)
         return rawId.ifBlank { "veh_${System.currentTimeMillis()}" }
+    }
+
+    private fun resolveHelpDeskDocId(contact: TransportHelpDeskContact): String {
+        if (contact.cloudDocId.isNotBlank() && VALID_ID_REGEX.matches(contact.cloudDocId)) {
+            return contact.cloudDocId
+        }
+        val cleanCompany = contact.companyName.replace("[^a-zA-Z0-9]".toRegex(), "_").take(40)
+        return sanitizeDocId("hd_${contact.sortOrder}_${cleanCompany}_${System.currentTimeMillis()}", "hd")
+    }
+
+    private fun resolveTeamMemberDocId(member: TeamMember): String {
+        if (member.cloudDocId.isNotBlank() && VALID_ID_REGEX.matches(member.cloudDocId)) {
+            return member.cloudDocId
+        }
+        val empPart = member.teamMemberNumber.replace("[^a-zA-Z0-9]".toRegex(), "_").take(20)
+        val namePart = member.teamMemberName.replace("[^a-zA-Z0-9]".toRegex(), "_").take(30)
+        val base = if (empPart.isNotBlank()) "tm_${empPart}_${namePart}" else "tm_${namePart}_${System.currentTimeMillis()}"
+        return sanitizeDocId(base, "tm")
     }
 
     private fun toVehiclePayloadMap(record: VehicleRecord, uid: String, isCreate: Boolean): Map<String, Any> {
@@ -733,6 +1393,98 @@ class CloudSyncManager(
         return map
     }
 
+    private fun toBusRoutePayloadMap(route: BusRouteRecord, uid: String, isCreate: Boolean): Map<String, Any> {
+        val stopMaps = route.stops.take(150).map { s ->
+            mapOf(
+                "sequence" to s.sequence,
+                "stopName" to s.stopName.take(120),
+                "landmark" to s.landmark.take(120),
+                "rawTime" to s.rawTime.take(40),
+                "normalizedTime" to s.normalizedTime.take(40),
+                "isDropOnly" to s.isDropOnly,
+                "isPickupOnly" to s.isPickupOnly,
+                "stopRemark" to s.stopRemark.take(80),
+                "specialNote" to s.specialNote.take(120)
+            )
+        }
+        val map = mutableMapOf<String, Any>(
+            "shift" to route.shift.code,
+            "routeNumber" to route.routeNumber.trim().ifBlank { "ROUTE" }.take(80),
+            "routeName" to route.routeName.take(180),
+            "stops" to stopMaps,
+            "vehicleCapacity" to route.vehicleCapacity.take(40),
+            "vehicleNumber" to route.vehicleNumber.take(80),
+            "transportName" to route.transportName.take(100),
+            "transportCategory" to route.transportCategory.take(60),
+            "driverSupervisorName" to route.driverSupervisorName.take(100),
+            "driverSupervisorNumber" to route.driverSupervisorNumber.take(60),
+            "driverName" to route.driverName.take(100),
+            "driverContact" to route.driverContact.take(60),
+            "supervisorName" to route.supervisorName.take(100),
+            "supervisorContact" to route.supervisorContact.take(60),
+            "coordinatorName" to route.coordinatorName.take(100),
+            "coordinatorContact" to route.coordinatorContact.take(60),
+            "destination" to route.destination.take(100),
+            "destinationTime" to route.destinationTime.take(60),
+            "destinationRawTime" to route.destinationRawTime.take(60),
+            "sourceDocument" to route.sourceDocument.take(150),
+            "sourcePage" to route.sourcePage.coerceIn(0, 500),
+            "effectiveDate" to route.effectiveDate.take(60),
+            "notes" to route.notes.take(500),
+            "isAlternativeRoster" to route.isAlternativeRoster,
+            "isAdminModified" to route.isAdminModified,
+            "updatedByUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (isCreate) {
+            map["id"] = route.id.take(128)
+            map["tenantId"] = TENANT_ID
+            map["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return map
+    }
+
+    private fun toHelpDeskPayloadMap(contact: TransportHelpDeskContact, uid: String, isCreate: Boolean): Map<String, Any> {
+        val map = mutableMapOf<String, Any>(
+            "companyName" to contact.companyName.trim().ifBlank { "Transport Operator" }.take(120),
+            "supervisorName" to contact.supervisorName.take(100),
+            "supervisorMobile" to contact.supervisorMobile.take(60),
+            "officeMobile" to contact.officeMobile.take(60),
+            "officeInchargeName" to contact.officeInchargeName.take(100),
+            "officeInchargeMobile" to contact.officeInchargeMobile.take(60),
+            "additionalContactType" to contact.additionalContactType.take(80),
+            "additionalContactName" to contact.additionalContactName.take(100),
+            "additionalContactMobile" to contact.additionalContactMobile.take(60),
+            "notes" to contact.notes.take(500),
+            "sortOrder" to contact.sortOrder.coerceIn(0, 10000),
+            "updatedByUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (isCreate) {
+            map["tenantId"] = TENANT_ID
+            map["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return map
+    }
+
+    private fun toTeamMemberPayloadMap(member: TeamMember, uid: String, isCreate: Boolean): Map<String, Any> {
+        val map = mutableMapOf<String, Any>(
+            "sNo" to member.sNo.take(20),
+            "teamMemberNumber" to member.teamMemberNumber.take(40),
+            "teamMemberName" to member.teamMemberName.trim().ifBlank { "Team Member" }.take(120),
+            "contactNumber" to member.contactNumber.take(60),
+            "gender" to member.gender.take(20),
+            "department" to member.department.take(80),
+            "updatedByUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (isCreate) {
+            map["tenantId"] = TENANT_ID
+            map["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return map
+    }
+
     private fun buildAccessProfileCreateMap(user: UserAccount, updatedByUid: String): Map<String, Any> = mapOf(
         "profileId" to user.userId.take(64),
         "role" to "USER",
@@ -771,15 +1523,15 @@ class CloudSyncManager(
     )
 
     /* -------------------------------------------------------------------------- */
-    /* ADMIN WRITE OPERATIONS                                                     */
+    /* ADMIN WRITE OPERATIONS — VEHICLES                                          */
     /* -------------------------------------------------------------------------- */
 
-    suspend fun uploadRecord(record: VehicleRecord): Result<Unit> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.success(Unit)
+    suspend fun uploadRecord(record: VehicleRecord): Result<String> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
         var docPath = COLLECTION_VEHICLES
         try {
             val uid = requireUid()
-            val docId = generateDocId(record)
+            val docId = resolveVehicleDocId(record)
             docPath = "$COLLECTION_VEHICLES/$docId"
             val vehRef = db.collection(COLLECTION_VEHICLES).document(docId)
             val dirRef = db.collection(COLLECTION_VEHICLE_DIRECTORY).document(docId)
@@ -797,7 +1549,7 @@ class CloudSyncManager(
             } else {
                 dirRef.set(toDirectoryPayloadMap(record, uid, isCreate = true)).await()
             }
-            Result.success(Unit)
+            Result.success(docId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -807,11 +1559,11 @@ class CloudSyncManager(
     }
 
     suspend fun deleteRecord(record: VehicleRecord): Result<Unit> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.success(Unit)
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
         var docPath = COLLECTION_VEHICLES
         try {
             requireUid()
-            val docId = generateDocId(record)
+            val docId = resolveVehicleDocId(record)
             docPath = "$COLLECTION_VEHICLES/$docId"
             db.collection(COLLECTION_VEHICLES).document(docId).delete().await()
             db.collection(COLLECTION_VEHICLE_DIRECTORY).document(docId).delete().await()
@@ -829,18 +1581,17 @@ class CloudSyncManager(
         existingVehicleIds: Set<String> = emptySet(),
         existingDirectoryIds: Set<String> = emptySet()
     ): Result<Int> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.success(records.size)
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
         if (records.isEmpty()) return@withContext Result.success(0)
 
         try {
             val uid = requireUid()
             _syncStatus.value = CloudSyncStatus.Syncing
             var uploaded = 0
-            // 200 records = 400 writes max (safely below Firestore's 500 write/batch limit)
             for (chunk in records.chunked(200)) {
                 val batch = db.batch()
                 for (rec in chunk) {
-                    val docId = generateDocId(rec)
+                    val docId = resolveVehicleDocId(rec)
                     val vehRef = db.collection(COLLECTION_VEHICLES).document(docId)
                     val dirRef = db.collection(COLLECTION_VEHICLE_DIRECTORY).document(docId)
 
@@ -859,7 +1610,7 @@ class CloudSyncManager(
                 batch.commit().await()
                 uploaded += chunk.size
             }
-            _syncStatus.value = CloudSyncStatus.LiveConnected(vehicleDao.getRecordCount())
+            updateSyncStatusFromSnapshot(vehicleDao.getRecordCount(), isFromCache = false)
             Result.success(uploaded)
         } catch (e: CancellationException) {
             throw e
@@ -870,17 +1621,14 @@ class CloudSyncManager(
         }
     }
 
-    /**
-     * Replaces all documents in Firestore `/vehicles` and `/vehicle_directory` cleanly.
-     */
     suspend fun replaceAllCloudRecords(records: List<VehicleRecord>): Result<Int> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.success(records.size)
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
         try {
             requireUid()
             _syncStatus.value = CloudSyncStatus.Syncing
             val existingVehDocs = db.collection(COLLECTION_VEHICLES).get().await().documents
             val existingDirDocs = db.collection(COLLECTION_VEHICLE_DIRECTORY).get().await().documents
-            val newIds = records.map { generateDocId(it) }.toSet()
+            val newIds = records.map { resolveVehicleDocId(it) }.toSet()
 
             val obsoleteVehRefs = existingVehDocs.filter { it.id !in newIds }.map { it.reference }
             val obsoleteDirRefs = existingDirDocs.filter { it.id !in newIds }.map { it.reference }
@@ -907,6 +1655,207 @@ class CloudSyncManager(
         val localRecords = vehicleDao.getAllRecords()
         replaceAllCloudRecords(localRecords)
     }
+
+    /* -------------------------------------------------------------------------- */
+    /* ADMIN WRITE OPERATIONS — BUS ROUTES, HELP DESK, TEAM MEMBERS               */
+    /* -------------------------------------------------------------------------- */
+
+    suspend fun uploadBusRoute(route: BusRouteRecord): Result<String> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = sanitizeDocId(route.id, "route")
+        val docPath = "$COLLECTION_BUS_ROUTES/$docId"
+        try {
+            val uid = requireUid()
+            val normalizedRoute = route.copy(id = docId)
+            val ref = db.collection(COLLECTION_BUS_ROUTES).document(docId)
+            val exists = ref.get().await().exists()
+            if (exists) {
+                ref.update(toBusRoutePayloadMap(normalizedRoute, uid, isCreate = false)).await()
+            } else {
+                ref.set(toBusRoutePayloadMap(normalizedRoute, uid, isCreate = true)).await()
+            }
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteBusRoute(routeId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = sanitizeDocId(routeId, "route")
+        val docPath = "$COLLECTION_BUS_ROUTES/$docId"
+        try {
+            requireUid()
+            db.collection(COLLECTION_BUS_ROUTES).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replaceAllBusRoutes(routes: List<BusRouteRecord>): Result<Int> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        try {
+            val uid = requireUid()
+            val existingDocs = db.collection(COLLECTION_BUS_ROUTES).get().await().documents
+            val newIds = routes.map { sanitizeDocId(it.id, "route") }.toSet()
+            val obsoleteRefs = existingDocs.filter { it.id !in newIds }.map { it.reference }
+            for (chunk in obsoleteRefs.chunked(400)) {
+                val delBatch = db.batch()
+                chunk.forEach { delBatch.delete(it) }
+                delBatch.commit().await()
+            }
+
+            val existingIds = existingDocs.map { it.id }.toSet()
+            for (chunk in routes.chunked(250)) {
+                val batch = db.batch()
+                for (route in chunk) {
+                    val docId = sanitizeDocId(route.id, "route")
+                    val normalizedRoute = route.copy(id = docId)
+                    val ref = db.collection(COLLECTION_BUS_ROUTES).document(docId)
+                    if (docId in existingIds) {
+                        batch.update(ref, toBusRoutePayloadMap(normalizedRoute, uid, isCreate = false))
+                    } else {
+                        batch.set(ref, toBusRoutePayloadMap(normalizedRoute, uid, isCreate = true))
+                    }
+                }
+                batch.commit().await()
+            }
+            Result.success(routes.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, COLLECTION_BUS_ROUTES)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadHelpDeskContact(contact: TransportHelpDeskContact): Result<String> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = resolveHelpDeskDocId(contact)
+        val docPath = "$COLLECTION_HELP_DESK/$docId"
+        try {
+            val uid = requireUid()
+            val ref = db.collection(COLLECTION_HELP_DESK).document(docId)
+            val exists = ref.get().await().exists()
+            if (exists) {
+                ref.update(toHelpDeskPayloadMap(contact, uid, isCreate = false)).await()
+            } else {
+                ref.set(toHelpDeskPayloadMap(contact, uid, isCreate = true)).await()
+            }
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteHelpDeskContact(contact: TransportHelpDeskContact): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = contact.cloudDocId.takeIf { it.isNotBlank() && VALID_ID_REGEX.matches(it) }
+            ?: return@withContext Result.success(Unit)
+        val docPath = "$COLLECTION_HELP_DESK/$docId"
+        try {
+            requireUid()
+            db.collection(COLLECTION_HELP_DESK).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replaceAllHelpDeskContacts(contacts: List<TransportHelpDeskContact>): Result<List<TransportHelpDeskContact>> =
+        withContext(Dispatchers.IO) {
+            val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+            try {
+                val uid = requireUid()
+                val prepared = contacts.mapIndexed { idx, c ->
+                    val docId = c.cloudDocId.ifBlank { "hd_default_${idx + 1}" }
+                    c.copy(cloudDocId = docId)
+                }
+                val newIds = prepared.map { it.cloudDocId }.toSet()
+                val existingDocs = db.collection(COLLECTION_HELP_DESK).get().await().documents
+                val obsoleteRefs = existingDocs.filter { it.id !in newIds }.map { it.reference }
+                for (chunk in obsoleteRefs.chunked(400)) {
+                    val delBatch = db.batch()
+                    chunk.forEach { delBatch.delete(it) }
+                    delBatch.commit().await()
+                }
+                val existingIds = existingDocs.map { it.id }.toSet()
+                for (chunk in prepared.chunked(250)) {
+                    val batch = db.batch()
+                    for (c in chunk) {
+                        val ref = db.collection(COLLECTION_HELP_DESK).document(c.cloudDocId)
+                        if (c.cloudDocId in existingIds) {
+                            batch.update(ref, toHelpDeskPayloadMap(c, uid, isCreate = false))
+                        } else {
+                            batch.set(ref, toHelpDeskPayloadMap(c, uid, isCreate = true))
+                        }
+                    }
+                    batch.commit().await()
+                }
+                Result.success(prepared)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, COLLECTION_HELP_DESK)
+                Result.failure(e)
+            }
+        }
+
+    suspend fun uploadTeamMember(member: TeamMember): Result<String> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = resolveTeamMemberDocId(member)
+        val docPath = "$COLLECTION_TEAM_MEMBERS/$docId"
+        try {
+            val uid = requireUid()
+            val ref = db.collection(COLLECTION_TEAM_MEMBERS).document(docId)
+            val exists = ref.get().await().exists()
+            if (exists) {
+                ref.update(toTeamMemberPayloadMap(member, uid, isCreate = false)).await()
+            } else {
+                ref.set(toTeamMemberPayloadMap(member, uid, isCreate = true)).await()
+            }
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTeamMember(member: TeamMember): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
+        val docId = member.cloudDocId.takeIf { it.isNotBlank() && VALID_ID_REGEX.matches(it) }
+            ?: resolveTeamMemberDocId(member)
+        val docPath = "$COLLECTION_TEAM_MEMBERS/$docId"
+        try {
+            requireUid()
+            db.collection(COLLECTION_TEAM_MEMBERS).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /* -------------------------------------------------------------------------- */
+    /* PERMISSIONS                                                                */
+    /* -------------------------------------------------------------------------- */
 
     private fun parseUserPermissionDoc(doc: DocumentSnapshot): UserPermissionProfile? {
         return try {
@@ -972,7 +1921,6 @@ class CloudSyncManager(
         val isNormalUser = profile.role != "ADMIN"
         return mapOf(
             "vehicleSearch" to mapOf(
-                // Vehicle Search stays permanently enabled for authenticated normal users
                 "view" to if (isNormalUser) true else profile.modules.vehicleSearch.view,
                 "search" to if (isNormalUser) true else profile.modules.vehicleSearch.search
             ),
@@ -1014,10 +1962,6 @@ class CloudSyncManager(
         put("updatedAt", FieldValue.serverTimestamp())
     }
 
-    /**
-     * Admin-only operation to save module & field permissions for ONE specific Firebase UID.
-     * Preserves immutable `uid` and `createdAt`, sets `updatedBy = adminUid` and server timestamp.
-     */
     suspend fun saveUserPermissionProfile(profile: UserPermissionProfile): Result<Unit> =
         withContext(Dispatchers.IO) {
             val db = firestore ?: return@withContext Result.failure(
@@ -1065,7 +2009,7 @@ class CloudSyncManager(
         }
 
     suspend fun syncUserPermissionsToCloud(user: UserAccount): Result<Unit> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.success(Unit)
+        val db = firestore ?: return@withContext Result.failure(IllegalStateException("Cloud Database unavailable"))
         val docId = user.userId.take(64).ifBlank { PROFILE_DOC_DENSO }
         val docPath = "$COLLECTION_ACCESS_PROFILES/$docId"
         try {
@@ -1086,17 +2030,28 @@ class CloudSyncManager(
         }
     }
 
+    @Synchronized
     fun stop() {
         vehicleListenerRegistration?.remove()
         vehicleListenerRegistration = null
         directoryListenerRegistration?.remove()
         directoryListenerRegistration = null
-        profileListenerRegistration?.remove()
-        profileListenerRegistration = null
+        busRouteListenerRegistration?.remove()
+        busRouteListenerRegistration = null
+        helpDeskListenerRegistration?.remove()
+        helpDeskListenerRegistration = null
+        teamMemberListenerRegistration?.remove()
+        teamMemberListenerRegistration = null
         userPermissionListenerRegistration?.remove()
         userPermissionListenerRegistration = null
         allPermissionsListenerRegistration?.remove()
         allPermissionsListenerRegistration = null
+
+        currentVehicleMode = VehicleListenerMode.NONE
+        busRouteListenerActive = false
+        helpDeskListenerActive = false
+        teamMemberListenerActive = false
+
         activeUid = null
         activeIsAdmin = false
         activeResolvedDisplayName = "User"

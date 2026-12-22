@@ -105,6 +105,12 @@ interface VehicleDao {
     @Delete
     suspend fun deleteRecord(record: VehicleRecord)
 
+    @Query("SELECT * FROM vehicle_records WHERE cloudDocId = :cloudDocId LIMIT 1")
+    suspend fun getByCloudDocId(cloudDocId: String): VehicleRecord?
+
+    @Query("DELETE FROM vehicle_records WHERE id IN (:ids)")
+    suspend fun deleteRecordsByIds(ids: List<Long>)
+
     @Query("DELETE FROM vehicle_records WHERE id = :id")
     suspend fun deleteRecordById(id: Long)
 

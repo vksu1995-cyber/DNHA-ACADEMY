@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -117,14 +120,15 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Hero Branding Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isNarrow) 195.dp else 230.dp)
+                    .heightIn(min = if (isNarrow) 210.dp else 245.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -133,14 +137,15 @@ fun LoginScreen(
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                             )
                         )
-                    ),
+                    )
+                    .statusBarsPadding(),
                 contentAlignment = Alignment.Center
             ) {
                 IconButton(
                     onClick = { showHelpDialog = true },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = if (isNarrow) 16.dp else 28.dp, end = 8.dp)
+                        .padding(top = 6.dp, end = 8.dp)
                         .testTag("header_help_button")
                 ) {
                     Surface(
@@ -161,7 +166,12 @@ fun LoginScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = if (isNarrow) 12.dp else 18.dp)
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (isNarrow) 16.dp else 22.dp,
+                        bottom = if (isNarrow) 12.dp else 18.dp
+                    )
                 ) {
                     Surface(
                         shape = CircleShape,

@@ -9,14 +9,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -89,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.DNHAApp
 import com.example.data.local.AppDatabase
 import com.example.ui.viewmodel.AiAssistantViewModel
 import com.example.ui.viewmodel.AiAssistantViewModelFactory
@@ -97,6 +102,9 @@ import com.example.data.model.UserAccount
 import com.example.ui.components.AppTopBar
 import com.example.ui.components.VehicleCard
 import com.example.ui.theme.SuccessGreen
+import com.example.ui.viewmodel.BusRouteViewModel
+import com.example.ui.viewmodel.BusRouteViewModelFactory
+import com.example.ui.viewmodel.SyncIndicatorState
 import com.example.ui.viewmodel.VehicleSearchViewModel
 
 import androidx.compose.runtime.mutableStateOf
@@ -274,7 +282,7 @@ fun NormalUserDashboardScreen(
     ) {
         Scaffold(
             modifier = Modifier.nestedScroll(nestedScrollConnection),
-            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+            contentWindowInsets = WindowInsets.navigationBars,
             floatingActionButton = {
                 if (selectedTabId == "vehicles") {
                     FloatingActionButton(
@@ -288,6 +296,12 @@ fun NormalUserDashboardScreen(
                 }
             }
         ) { innerPadding ->
+            val syncDotColor = when (searchState.syncIndicatorState) {
+                SyncIndicatorState.LIVE -> SuccessGreen
+                SyncIndicatorState.SYNCING -> MaterialTheme.colorScheme.primary
+                SyncIndicatorState.OFFLINE -> Color(0xFFF59E0B)
+                SyncIndicatorState.ERROR -> MaterialTheme.colorScheme.error
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -295,7 +309,15 @@ fun NormalUserDashboardScreen(
                     .imePadding()
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                // Collapsible Top Header (App Top Bar + Navigation Tabs) that scrolls up naturally
+                // Opaque fixed status-bar safe area: keeps clock, 4G/5G, signal & battery always readable
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .windowInsetsTopHeight(WindowInsets.statusBars)
+                )
+
+                // Collapsible Top Header (App Top Bar + Navigation Tabs) that scrolls cleanly below status bar
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -319,6 +341,7 @@ fun NormalUserDashboardScreen(
                     AppTopBar(
                         user = user,
                         syncStatus = searchState.syncStatus,
+                        syncIndicatorColor = syncDotColor,
                         onMenuClick = { coroutineScope.launch { drawerState.open() } },
                         onSyncClick = { searchViewModel.triggerManualSync() },
                         onHelpClick = { showHelpDialog = true },
@@ -360,9 +383,14 @@ fun NormalUserDashboardScreen(
             when (selectedTabId) {
                 "bus_routes" -> {
                     if (showBusRoute) {
+                        val app = LocalContext.current.applicationContext as android.app.Application
+                        val busViewModel: BusRouteViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+                            factory = BusRouteViewModelFactory(DNHAApp.getCloudSyncManager(app))
+                        )
                         BusRouteScreen(
                             isAdmin = false,
-                            onBack = { selectedTabId = "vehicles" }
+                            onBack = { selectedTabId = "vehicles" },
+                            viewModel = busViewModel
                         )
                     } else {
                         AccessDeniedCard(
@@ -410,10 +438,14 @@ fun NormalUserDashboardScreen(
                         val app = LocalContext.current.applicationContext as android.app.Application
                         val db = remember { AppDatabase.getInstance(app) }
                         val teamRepo = remember {
-                            com.example.data.repository.TeamMemberRepository(db.teamMemberDao(), app)
+                            TeamMemberRepository(
+                                db.teamMemberDao(),
+                                app,
+                                DNHAApp.getCloudSyncManager(app)
+                            )
                         }
-                        val teamViewModel: com.example.ui.viewmodel.TeamMemberViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
-                            factory = com.example.ui.viewmodel.TeamMemberViewModelFactory(teamRepo)
+                        val teamViewModel: TeamMemberViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+                            factory = TeamMemberViewModelFactory(teamRepo)
                         )
                         AllTeamMembersScreen(
                             viewModel = teamViewModel,
@@ -574,8 +606,7 @@ fun NormalUserDashboardScreen(
                                             onClick = {
                                                 searchFocusRequester.requestFocus()
                                                 keyboardController?.show()
-                                            },
-                                            modifier = Modifier.size(if (isNarrow) 24.dp else 28.dp)
+                                            }
                                         ) {
                                             Icon(
                                                 imageVector = if (searchState.searchMode == VehicleSearchMode.NUMBER) {
@@ -597,9 +628,7 @@ fun NormalUserDashboardScreen(
                                                     searchFocusRequester.requestFocus()
                                                     keyboardController?.show()
                                                 },
-                                                modifier = Modifier
-                                                    .size(if (isNarrow) 32.dp else 36.dp)
-                                                    .testTag("clear_search_query_button")
+                                                modifier = Modifier.testTag("clear_search_query_button")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Clear,

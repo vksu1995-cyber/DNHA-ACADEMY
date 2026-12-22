@@ -36,6 +36,12 @@ interface TeamMemberDao {
     @Delete
     suspend fun deleteTeamMember(teamMember: TeamMember)
 
+    @Query("SELECT * FROM team_members WHERE cloudDocId = :cloudDocId LIMIT 1")
+    suspend fun getByCloudDocId(cloudDocId: String): TeamMember?
+
+    @Query("DELETE FROM team_members WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query("DELETE FROM team_members WHERE id = :id")
     suspend fun deleteById(id: Long)
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -54,6 +56,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.DNHAApp
 import com.example.data.model.BusRouteRecord
 import com.example.data.model.BusRouteValidationReport
 import com.example.data.model.BusShift
@@ -98,21 +102,28 @@ import com.example.data.model.BusStopSearchResult
 import com.example.data.util.BusRouteTimeNormalizer
 import com.example.ui.theme.LocalAppThemeExtras
 import com.example.ui.viewmodel.BusRouteViewModel
+import com.example.ui.viewmodel.BusRouteViewModelFactory
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BusRouteScreen(
     isAdmin: Boolean = false,
     onBack: () -> Unit,
-    viewModel: BusRouteViewModel = viewModel()
+    viewModel: BusRouteViewModel = viewModel(
+        factory = BusRouteViewModelFactory(DNHAApp.getCloudSyncManager(LocalContext.current))
+    )
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     var routeDropdownExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(uiState.toastMessage) {
+    LaunchedEffect(uiState.toastMessage, uiState.errorMessage) {
         uiState.toastMessage?.let { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.clearToast()
+        }
+        uiState.errorMessage?.let { err ->
+            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
             viewModel.clearToast()
         }
     }
@@ -125,10 +136,11 @@ fun BusRouteScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             if (isAdmin) {
                 FloatingActionButton(
-                    onClick = { viewModel.showAddRouteDialog(true) },
+                    onClick = { if (!uiState.isSaving) viewModel.showAddRouteDialog(true) },
                     modifier = Modifier.testTag("bus_route_add_fab"),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
@@ -345,7 +357,8 @@ fun BusRouteScreen(
     uiState.editingRoute?.let { route ->
         EditRouteDialog(
             route = route,
-            onDismiss = { viewModel.dismissEditRouteDialog() },
+            isSaving = uiState.isSaving,
+            onDismiss = { if (!uiState.isSaving) viewModel.dismissEditRouteDialog() },
             onSave = { updated -> viewModel.saveEditedRoute(updated) }
         )
     }
@@ -354,7 +367,8 @@ fun BusRouteScreen(
     uiState.managingStopsRoute?.let { route ->
         ManageStopsDialog(
             route = route,
-            onDismiss = { viewModel.dismissManageStopsDialog() },
+            isSaving = uiState.isSaving,
+            onDismiss = { if (!uiState.isSaving) viewModel.dismissManageStopsDialog() },
             onUpdateStop = { updatedStop -> viewModel.updateStop(route.id, updatedStop) },
             onAddStop = { name, landmark, timing ->
                 viewModel.addStop(route.id, name, landmark, timing, route.shift.code)
@@ -367,7 +381,8 @@ fun BusRouteScreen(
     // Admin Add Route Dialog
     if (uiState.showAddRouteDialog) {
         AddRouteDialog(
-            onDismiss = { viewModel.showAddRouteDialog(false) },
+            isSaving = uiState.isSaving,
+            onDismiss = { if (!uiState.isSaving) viewModel.showAddRouteDialog(false) },
             onAdd = { shift, routeNo, routeName, vehNo, company, supName, supContact, dest, destTime ->
                 viewModel.addNewRoute(
                     shift, routeNo, routeName, vehNo, company, supName, supContact, dest, destTime
@@ -379,7 +394,7 @@ fun BusRouteScreen(
     // Admin Delete Route Confirmation Dialog
     uiState.routeToDelete?.let { route ->
         AlertDialog(
-            onDismissRequest = { viewModel.dismissDeleteDialog() },
+            onDismissRequest = { if (!uiState.isSaving) viewModel.dismissDeleteDialog() },
             title = { Text("Delete Route") },
             text = {
                 Text("Are you sure you want to delete '${route.routeNumber}' (${route.routeName})? This will remove all its ${route.stops.size} stops.")
@@ -387,13 +402,27 @@ fun BusRouteScreen(
             confirmButton = {
                 Button(
                     onClick = { viewModel.confirmDeleteRoute() },
+                    enabled = !uiState.isSaving,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Delete")
+                    if (uiState.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Syncing...")
+                    } else {
+                        Text("Delete")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissDeleteDialog() }) {
+                TextButton(
+                    onClick = { viewModel.dismissDeleteDialog() },
+                    enabled = !uiState.isSaving
+                ) {
                     Text("Cancel")
                 }
             }
@@ -714,37 +743,34 @@ fun BusStopCard(
                     )
 
                     IconButton(
-                        onClick = onEditRoute,
-                        modifier = Modifier.size(28.dp)
+                        onClick = onEditRoute
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
                             contentDescription = "Edit Route",
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
 
                     IconButton(
-                        onClick = onManageStops,
-                        modifier = Modifier.size(28.dp)
+                        onClick = onManageStops
                     ) {
                         Icon(
                             imageVector = Icons.Default.FormatListNumbered,
                             contentDescription = "Manage Stops",
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.secondary
                         )
                     }
 
                     IconButton(
-                        onClick = onDeleteRoute,
-                        modifier = Modifier.size(28.dp)
+                        onClick = onDeleteRoute
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Delete Route",
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
@@ -774,9 +800,7 @@ private fun CompactBusRouteHeader(
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(36.dp)
-                    .testTag("bus_route_back_button")
+                modifier = Modifier.testTag("bus_route_back_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -815,9 +839,7 @@ private fun CompactBusRouteHeader(
             if (isAdmin) {
                 IconButton(
                     onClick = onReset,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("bus_route_reset_btn")
+                    modifier = Modifier.testTag("bus_route_reset_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -829,9 +851,7 @@ private fun CompactBusRouteHeader(
 
                 IconButton(
                     onClick = onValidation,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("bus_route_validation_btn")
+                    modifier = Modifier.testTag("bus_route_validation_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.VerifiedUser,
@@ -933,14 +953,11 @@ private fun CompactBusRouteStickyControls(
             ) {
                 // If scrolled, show compact back button here so user can navigate back easily
                 if (isScrolled) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.size(32.dp)
-                    ) {
+                    IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1056,14 +1073,11 @@ private fun CompactBusRouteStickyControls(
                 },
                 trailingIcon = {
                     if (uiState.stoppageQuery.isNotBlank()) {
-                        IconButton(
-                            onClick = { viewModel.updateStoppageQuery("") },
-                            modifier = Modifier.size(28.dp)
-                        ) {
+                        IconButton(onClick = { viewModel.updateStoppageQuery("") }) {
                             Icon(
                                 imageVector = Icons.Default.Clear,
                                 contentDescription = "Clear Query",
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1357,6 +1371,7 @@ fun FullRouteDetailDialog(
 @Composable
 fun EditRouteDialog(
     route: BusRouteRecord,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (BusRouteRecord) -> Unit
 ) {
@@ -1371,14 +1386,14 @@ fun EditRouteDialog(
     var destinationTime by remember { mutableStateOf(route.destinationTime) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = { Text("Edit Route & Vehicle Details") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(380.dp)
-                    .horizontalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1474,13 +1489,24 @@ fun EditRouteDialog(
                             lastModifiedAt = System.currentTimeMillis()
                         )
                     )
-                }
+                },
+                enabled = !isSaving
             ) {
-                Text("Save Changes")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Syncing...")
+                } else {
+                    Text("Save Changes")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
                 Text("Cancel")
             }
         }
@@ -1493,6 +1519,7 @@ fun EditRouteDialog(
 @Composable
 fun ManageStopsDialog(
     route: BusRouteRecord,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onUpdateStop: (BusStop) -> Unit,
     onAddStop: (name: String, landmark: String, timing: String) -> Unit,
@@ -1506,7 +1533,7 @@ fun ManageStopsDialog(
     var editingStop by remember { mutableStateOf<BusStop?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = {
             Column {
                 Text("Manage Stoppages (${route.routeNumber})")
@@ -1585,9 +1612,10 @@ fun ManageStopsDialog(
                                         )
                                         onUpdateStop(updated)
                                         editingStop = null
-                                    }
+                                    },
+                                    enabled = !isSaving
                                 ) {
-                                    Text("Update")
+                                    Text(if (isSaving) "Syncing..." else "Update")
                                 }
                             }
                         }
@@ -1640,9 +1668,9 @@ fun ManageStopsDialog(
                                 }
                             },
                             modifier = Modifier.align(Alignment.End),
-                            enabled = newStopName.isNotBlank()
+                            enabled = !isSaving && newStopName.isNotBlank()
                         ) {
-                            Text("Append Stop")
+                            Text(if (isSaving) "Syncing..." else "Append Stop")
                         }
                     }
                 }
@@ -1695,7 +1723,7 @@ fun ManageStopsDialog(
                             }
                             IconButton(
                                 onClick = { editingStop = stop },
-                                modifier = Modifier.size(28.dp)
+                                enabled = !isSaving
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
@@ -1707,7 +1735,7 @@ fun ManageStopsDialog(
                             if (stop.sequence > 1) {
                                 IconButton(
                                     onClick = { onMoveStop(stop.sequence, true) },
-                                    modifier = Modifier.size(28.dp)
+                                    enabled = !isSaving
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
@@ -1720,7 +1748,7 @@ fun ManageStopsDialog(
                             if (stop.sequence < route.stops.size) {
                                 IconButton(
                                     onClick = { onMoveStop(stop.sequence, false) },
-                                    modifier = Modifier.size(28.dp)
+                                    enabled = !isSaving
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
@@ -1732,7 +1760,7 @@ fun ManageStopsDialog(
                             }
                             IconButton(
                                 onClick = { onDeleteStop(stop.sequence) },
-                                modifier = Modifier.size(28.dp)
+                                enabled = !isSaving
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Delete,
@@ -1747,8 +1775,8 @@ fun ManageStopsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Done")
+            Button(onClick = onDismiss, enabled = !isSaving) {
+                Text(if (isSaving) "Syncing..." else "Done")
             }
         }
     )
@@ -1759,6 +1787,7 @@ fun ManageStopsDialog(
  */
 @Composable
 fun AddRouteDialog(
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onAdd: (
         shift: BusShift,
@@ -1783,14 +1812,14 @@ fun AddRouteDialog(
     var destTime by remember { mutableStateOf("08:10 AM") }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = { Text("Add New Route to Roster") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(380.dp)
-                    .horizontalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Select Shift:", style = MaterialTheme.typography.labelSmall)
@@ -1883,13 +1912,23 @@ fun AddRouteDialog(
                         )
                     }
                 },
-                enabled = routeNo.isNotBlank()
+                enabled = !isSaving && routeNo.isNotBlank()
             ) {
-                Text("Create Route")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Syncing...")
+                } else {
+                    Text("Create Route")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
                 Text("Cancel")
             }
         }

@@ -13,12 +13,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -129,9 +133,13 @@ import com.example.ui.theme.SuccessGreen
 import com.example.ui.viewmodel.AdminViewModel
 import com.example.ui.viewmodel.VehicleSearchViewModel
 import androidx.compose.ui.platform.LocalContext
+import com.example.DNHAApp
 import com.example.data.local.AppDatabase
 import com.example.ui.viewmodel.AiAssistantViewModel
 import com.example.ui.viewmodel.AiAssistantViewModelFactory
+import com.example.ui.viewmodel.BusRouteViewModel
+import com.example.ui.viewmodel.BusRouteViewModelFactory
+import com.example.ui.viewmodel.SyncIndicatorState
 import com.example.ui.viewmodel.TeamMemberViewModel
 import com.example.ui.viewmodel.TeamMemberViewModelFactory
 import com.example.data.repository.TeamMemberRepository
@@ -286,9 +294,15 @@ fun AdminDashboardScreen(
     ) {
     Scaffold(
         modifier = Modifier.nestedScroll(nestedScrollConnection),
-        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
+        val syncDotColor = when (searchState.syncIndicatorState) {
+            SyncIndicatorState.LIVE -> SuccessGreen
+            SyncIndicatorState.SYNCING -> MaterialTheme.colorScheme.primary
+            SyncIndicatorState.OFFLINE -> Color(0xFFF59E0B)
+            SyncIndicatorState.ERROR -> MaterialTheme.colorScheme.error
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -296,7 +310,15 @@ fun AdminDashboardScreen(
                 .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Collapsible Top Header (App Top Bar + Admin Function Tabs) that scrolls up naturally
+            // Opaque fixed status-bar safe area: prevents header/scroll content overlapping status bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+            )
+
+            // Collapsible Top Header (App Top Bar + Admin Function Tabs) that scrolls cleanly below status bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -320,6 +342,7 @@ fun AdminDashboardScreen(
                 AppTopBar(
                     user = user,
                     syncStatus = searchState.syncStatus,
+                    syncIndicatorColor = syncDotColor,
                     onMenuClick = { coroutineScope.launch { drawerState.open() } },
                     onSyncClick = { searchViewModel.triggerManualSync() },
                     onHelpClick = { showHelpDialog = true },
@@ -400,9 +423,14 @@ fun AdminDashboardScreen(
                 }
                 2 -> {
                     // TAB 2: BUS ROUTE & STOPPAGE TIMING FEATURE
+                    val app = LocalContext.current.applicationContext as android.app.Application
+                    val busViewModel: BusRouteViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+                        factory = BusRouteViewModelFactory(DNHAApp.getCloudSyncManager(app))
+                    )
                     BusRouteScreen(
                         isAdmin = true,
-                        onBack = { adminViewModel.setSelectedTab(0) }
+                        onBack = { adminViewModel.setSelectedTab(0) },
+                        viewModel = busViewModel
                     )
                 }
                 3 -> {
@@ -442,7 +470,11 @@ fun AdminDashboardScreen(
                     val app = LocalContext.current.applicationContext as android.app.Application
                     val db = remember { AppDatabase.getInstance(app) }
                     val teamRepo = remember {
-                        TeamMemberRepository(db.teamMemberDao(), app)
+                        TeamMemberRepository(
+                            db.teamMemberDao(),
+                            app,
+                            DNHAApp.getCloudSyncManager(app)
+                        )
                     }
                     val teamViewModel: TeamMemberViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                         factory = TeamMemberViewModelFactory(teamRepo)
@@ -476,8 +508,10 @@ fun AdminDashboardScreen(
     if (showAddEditDialog) {
         EditRecordDialog(
             initialRecord = recordToEdit,
-            onDismiss = { showAddEditDialog = false },
+            isSaving = adminState.isProcessing,
+            onDismiss = { if (!adminState.isProcessing) showAddEditDialog = false },
             onSave = { updatedRecord ->
+                if (adminState.isProcessing) return@EditRecordDialog
                 if (recordToEdit != null) {
                     adminViewModel.updateRecord(updatedRecord) {
                         showAddEditDialog = false

@@ -1,7 +1,9 @@
 package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.cloud.CloudSyncManager
 import com.example.data.model.BusRouteRecord
 import com.example.data.model.BusRouteValidationReport
 import com.example.data.model.BusShift
@@ -34,6 +36,8 @@ data class BusRouteUiState(
     val showAddRouteDialog: Boolean = false,
     val routeToDelete: BusRouteRecord? = null,
     val toastMessage: String? = null,
+    val errorMessage: String? = null,
+    val isSaving: Boolean = false,
     val hasSearched: Boolean = false
 )
 
@@ -183,39 +187,72 @@ class BusRouteViewModel(
     // =========================================================================
 
     fun startEditingRoute(route: BusRouteRecord) {
-        _uiState.update { it.copy(editingRoute = route) }
+        _uiState.update { it.copy(editingRoute = route, errorMessage = null) }
     }
 
     fun dismissEditRouteDialog() {
+        if (_uiState.value.isSaving) return
         _uiState.update { it.copy(editingRoute = null) }
     }
 
     fun saveEditedRoute(updatedRoute: BusRouteRecord) {
-        repository.updateRoute(updatedRoute)
-        _uiState.update {
-            it.copy(
-                editingRoute = null,
-                toastMessage = "Route ${updatedRoute.routeNumber} successfully updated!"
-            )
+        if (_uiState.value.isSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.updateRouteRemote(updatedRoute)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        editingRoute = null,
+                        toastMessage = "Route ${updatedRoute.routeNumber} synced & updated!"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud save failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun startManagingStops(route: BusRouteRecord) {
-        _uiState.update { it.copy(managingStopsRoute = route) }
+        _uiState.update { it.copy(managingStopsRoute = route, errorMessage = null) }
     }
 
     fun dismissManageStopsDialog() {
+        if (_uiState.value.isSaving) return
         _uiState.update { it.copy(managingStopsRoute = null) }
     }
 
     fun updateStop(routeId: String, updatedStop: BusStop) {
-        repository.updateStop(routeId, updatedStop)
-        _uiState.update {
-            it.copy(toastMessage = "Stoppage '${updatedStop.stopName}' updated!")
+        if (_uiState.value.isSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.updateStopRemote(routeId, updatedStop)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        toastMessage = "Stoppage '${updatedStop.stopName}' synced & updated!"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud save failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun addStop(routeId: String, stopName: String, landmark: String, timing: String, shiftCode: String) {
+        if (_uiState.value.isSaving) return
         val norm = BusRouteTimeNormalizer.normalize(timing, shiftCode)
         val route = repository.getAllActiveRoutes().find { it.id == routeId } ?: return
         val newSeq = (route.stops.maxOfOrNull { it.sequence } ?: 0) + 1
@@ -229,25 +266,71 @@ class BusRouteViewModel(
             isPickupOnly = norm.isPickupOnly,
             specialNote = norm.specialNote
         )
-        repository.addStop(routeId, newStop)
-        _uiState.update {
-            it.copy(toastMessage = "Added new stop '${newStop.stopName}' at sequence $newSeq")
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.addStopRemote(routeId, newStop)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        toastMessage = "Added & synced stop '${newStop.stopName}' at sequence $newSeq"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud save failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun deleteStop(routeId: String, stopSequence: Int) {
-        repository.deleteStop(routeId, stopSequence)
-        _uiState.update {
-            it.copy(toastMessage = "Stoppage #$stopSequence removed.")
+        if (_uiState.value.isSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.deleteStopRemote(routeId, stopSequence)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        toastMessage = "Stoppage #$stopSequence removed & synced."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud delete failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun moveStop(routeId: String, stopSequence: Int, moveUp: Boolean) {
-        repository.moveStop(routeId, stopSequence, moveUp)
+        if (_uiState.value.isSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.moveStopRemote(routeId, stopSequence, moveUp)
+            if (result.isSuccess) {
+                _uiState.update { it.copy(isSaving = false) }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud reorder failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
+        }
     }
 
     fun showAddRouteDialog(show: Boolean) {
-        _uiState.update { it.copy(showAddRouteDialog = show) }
+        if (_uiState.value.isSaving && !show) return
+        _uiState.update { it.copy(showAddRouteDialog = show, errorMessage = null) }
     }
 
     fun addNewRoute(
@@ -261,6 +344,7 @@ class BusRouteViewModel(
         destination: String,
         destinationTime: String
     ) {
+        if (_uiState.value.isSaving) return
         val newId = "CUSTOM_${System.currentTimeMillis()}"
         val newRoute = BusRouteRecord(
             id = newId,
@@ -280,42 +364,99 @@ class BusRouteViewModel(
             lastModifiedAt = System.currentTimeMillis(),
             stops = emptyList()
         )
-        repository.addRoute(newRoute)
-        _uiState.update {
-            it.copy(
-                showAddRouteDialog = false,
-                toastMessage = "New Route '${newRoute.routeNumber}' added!"
-            )
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.addRouteRemote(newRoute)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        showAddRouteDialog = false,
+                        toastMessage = "New Route '${newRoute.routeNumber}' synced & added!"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud save failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun promptDeleteRoute(route: BusRouteRecord) {
-        _uiState.update { it.copy(routeToDelete = route) }
+        _uiState.update { it.copy(routeToDelete = route, errorMessage = null) }
     }
 
     fun dismissDeleteDialog() {
+        if (_uiState.value.isSaving) return
         _uiState.update { it.copy(routeToDelete = null) }
     }
 
     fun confirmDeleteRoute() {
+        if (_uiState.value.isSaving) return
         val target = _uiState.value.routeToDelete ?: return
-        repository.deleteRoute(target.id)
-        _uiState.update {
-            it.copy(
-                routeToDelete = null,
-                toastMessage = "Route '${target.routeNumber}' deleted."
-            )
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.deleteRouteRemote(target.id)
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        routeToDelete = null,
+                        toastMessage = "Route '${target.routeNumber}' deleted & synced."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        routeToDelete = null,
+                        errorMessage = "Cloud delete failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun resetToPdfRoster() {
-        repository.resetToAuthoritativePdfRoster()
-        _uiState.update {
-            it.copy(toastMessage = "Restored clean authoritative PDF roster.")
+        if (_uiState.value.isSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.resetToAuthoritativePdfRosterRemote()
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        toastMessage = "Restored & synced authoritative PDF roster."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "Cloud reset failed: ${result.exceptionOrNull()?.message ?: "Check connection"}"
+                    )
+                }
+            }
         }
     }
 
     fun clearToast() {
-        _uiState.update { it.copy(toastMessage = null) }
+        _uiState.update { it.copy(toastMessage = null, errorMessage = null) }
+    }
+}
+
+class BusRouteViewModelFactory(
+    private val cloudSyncManager: CloudSyncManager? = null
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(BusRouteViewModel::class.java)) {
+            return BusRouteViewModel(BusRouteRepository(cloudSyncManager)) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }
