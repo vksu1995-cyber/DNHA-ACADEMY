@@ -70,7 +70,7 @@ class VehicleRepository(
     }
 
     fun restartCloudSync() {
-        cloudSyncManager?.startRealtimeListeners()
+        cloudSyncManager?.startRealtimeListeners(forceReattach = true)
     }
 
     suspend fun verifyManualSync(): Result<Int> = withContext(Dispatchers.IO) {

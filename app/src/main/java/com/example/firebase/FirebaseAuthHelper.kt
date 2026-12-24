@@ -174,6 +174,15 @@ object FirebaseAuthHelper {
         return try {
             target.reload().await()
             val refreshed = Firebase.auth.currentUser ?: target
+            if (refreshed.isEmailVerified) {
+                try {
+                    refreshed.getIdToken(true).await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Proceed with reloaded user if token refresh fails momentarily offline
+                }
+            }
             Result.success(refreshed to refreshed.isEmailVerified)
         } catch (e: CancellationException) {
             throw e

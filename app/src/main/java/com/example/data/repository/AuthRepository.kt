@@ -76,6 +76,15 @@ class AuthRepository(
                 )
             }
 
+            // Force-refresh ID token so Firestore security rules immediately see email_verified == true
+            try {
+                refreshedUser.getIdToken(true).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing cached token if offline
+            }
+
             ensureDefaultUsers()
             val uid = refreshedUser.uid
             val isCloudAdmin = cloudSyncManager?.checkIsCloudAdmin(uid) ?: false

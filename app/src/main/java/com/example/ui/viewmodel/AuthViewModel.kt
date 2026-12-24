@@ -56,6 +56,8 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    private var resolveSessionJob: Job? = null
+    private var resolvingUid: String? = null
     private var permissionObserverJob: Job? = null
     private var otpCountdownJob: Job? = null
     private var verificationResendJob: Job? = null
@@ -81,7 +83,12 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
         requireAdmin: Boolean = false,
         onSuccess: (UserAccount) -> Unit = {}
     ) {
-        viewModelScope.launch {
+        if (resolveSessionJob?.isActive == true && resolvingUid == firebaseUser.uid && !requireAdmin) {
+            return
+        }
+        resolveSessionJob?.cancel()
+        resolvingUid = firebaseUser.uid
+        resolveSessionJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = successNotice) }
             try {
                 when (val result = authRepository.resolveFirebaseSession(firebaseUser, requireAdmin = requireAdmin)) {
@@ -554,6 +561,9 @@ class AuthViewModel(private val authRepository: AuthRepository) : ViewModel() {
     }
 
     fun logout(credentialManager: CredentialManager? = null) {
+        resolveSessionJob?.cancel()
+        resolveSessionJob = null
+        resolvingUid = null
         permissionObserverJob?.cancel()
         permissionObserverJob = null
         otpCountdownJob?.cancel()

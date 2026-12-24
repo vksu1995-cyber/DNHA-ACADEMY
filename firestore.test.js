@@ -959,3 +959,79 @@ test("Rejects invalid schema / future timestamp / ghost fields on /bus_routes, /
   );
 });
 
+test("Cross-device vehicle edit: Admin update propagates to separate Phone B default and permitted users", async () => {
+  const adminDb = getDb(
+    testEnv.authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+  );
+  const phoneBDefaultUserDb = getDb(
+    testEnv.authenticatedContext(BOB_UID, {
+      email: "phoneb.user@example.com",
+      email_verified: true,
+    })
+  );
+  const phoneBPermittedUserDb = getDb(
+    testEnv.authenticatedContext(ALICE_UID, {
+      email: "phoneb.permitted@example.com",
+      email_verified: true,
+    })
+  );
+
+  const docId = "p1_VEH_1_345";
+  const batchCreate = adminDb.batch();
+  batchCreate.set(adminDb.collection("vehicles").doc(docId), validVehiclePayload(ADMIN_UID));
+  batchCreate.set(adminDb.collection("vehicle_directory").doc(docId), validDirectoryPayload(ADMIN_UID));
+  await assertSucceeds(batchCreate.commit());
+
+  await assertSucceeds(
+    phoneBDefaultUserDb.collection("userPermissions").doc(BOB_UID).set(validUserPermissionPayload(BOB_UID))
+  );
+  await assertSucceeds(
+    phoneBPermittedUserDb.collection("userPermissions").doc(ALICE_UID).set(validUserPermissionPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    adminDb.collection("userPermissions").doc(ALICE_UID).update({
+      showName: true,
+      updatedBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Admin on Phone A updates 5866 -> 5866-5867 atomically across /vehicles and /vehicle_directory
+  const editTs = new Date(Date.now() - 100);
+  const batchEdit = adminDb.batch();
+  batchEdit.update(adminDb.collection("vehicles").doc(docId), {
+    rawVehicleNumber: "5866-5867",
+    normalizedVehicles: "5866,5867",
+    updatedAt: editTs,
+  });
+  batchEdit.update(adminDb.collection("vehicle_directory").doc(docId), {
+    rawVehicleNumber: "5866-5867",
+    normalizedVehicles: "5866,5867",
+    updatedAt: editTs,
+  });
+  await assertSucceeds(batchEdit.commit());
+
+  // Phone B default user reads updated plate from /vehicle_directory (while /vehicles remains blocked)
+  const bobDirSnap = await assertSucceeds(
+    phoneBDefaultUserDb.collection("vehicle_directory").where("tenantId", "==", "dnha_academy").get()
+  );
+  if (bobDirSnap.docs[0].data().rawVehicleNumber !== "5866-5867") {
+    throw new Error("Phone B default user did not receive updated vehicle number");
+  }
+  await assertFails(
+    phoneBDefaultUserDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get()
+  );
+
+  // Phone B detail-permitted user reads updated record from /vehicles
+  const aliceVehSnap = await assertSucceeds(
+    phoneBPermittedUserDb.collection("vehicles").where("tenantId", "==", "dnha_academy").get()
+  );
+  if (aliceVehSnap.docs[0].data().rawVehicleNumber !== "5866-5867") {
+    throw new Error("Phone B detail-permitted user did not receive updated vehicle number");
+  }
+});
+
+

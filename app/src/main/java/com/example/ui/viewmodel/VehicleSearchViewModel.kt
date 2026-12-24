@@ -121,7 +121,7 @@ class VehicleSearchViewModel(
                     is CloudSyncStatus.Error -> {
                         _searchState.update {
                             it.copy(
-                                syncStatus = "Sync Error: ${status.message.take(36)}",
+                                syncStatus = "Sync Error: ${status.message.take(48)}",
                                 syncIndicatorState = SyncIndicatorState.ERROR,
                                 isCloudConnected = false
                             )
@@ -181,7 +181,7 @@ class VehicleSearchViewModel(
                 val isOffline = err.message?.contains("offline", ignoreCase = true) == true
                 _searchState.update {
                     it.copy(
-                        syncStatus = if (isOffline) "Offline (Cached Data)" else "Sync Error: ${err.message?.take(30) ?: "Retry"}",
+                        syncStatus = if (isOffline) "Offline (Cached Data)" else "Sync Error: ${err.message?.take(48) ?: "Retry"}",
                         syncIndicatorState = if (isOffline) SyncIndicatorState.OFFLINE else SyncIndicatorState.ERROR,
                         isCloudConnected = false
                     )

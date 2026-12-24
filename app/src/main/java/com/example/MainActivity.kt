@@ -127,7 +127,10 @@ class MainActivity : ComponentActivity() {
                     context = this@MainActivity,
                     credentialManager = credentialManager,
                     onAuthSuccess = { user ->
-                        authViewModel.onGoogleUserAuthenticated(user)
+                        val state = authViewModel.uiState.value
+                        if (state.firebaseUid != user.uid && !state.isPendingEmailVerification) {
+                            authViewModel.onGoogleUserAuthenticated(user)
+                        }
                     },
                     onUnauthenticated = { },
                     scope = appScope
